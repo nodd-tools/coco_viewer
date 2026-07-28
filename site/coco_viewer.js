@@ -19,6 +19,8 @@ let trackColors = new Map();
 // Filter State
 let minConfidence = 0.0;
 let nmsIoU = 1.0;
+let usePooledScores = false;
+let trackPooledProbs = new Map();
 
 // Track selection
 let selectedAnnotation = null;
@@ -182,6 +184,7 @@ async function loadCOCO(url, hierUrl = null, overrideLineOptions = {}) {
   cocoData.imageMap = {};
   cocoData.annotationsByImage = {};
   cocoData.annotationsByTrack = {}; // NEW: Track indexing
+  trackColors.clear(); // Prevent color state leaks across file loads
   
   // Detect if this dataset relies on videos or standalone images
   if (cocoData.videos && cocoData.videos.length > 0) {
@@ -203,14 +206,35 @@ async function loadCOCO(url, hierUrl = null, overrideLineOptions = {}) {
     }
     // Index by track
     if (ann.track_id !== undefined && ann.track_id !== null) {
-      if (!cocoData.annotationsByTrack[ann.track_id]) {
-        cocoData.annotationsByTrack[ann.track_id] = [];
-        // Assign random color for this track
-        trackColors.set(ann.track_id, defaultPalette[trackColors.size % defaultPalette.length]);
+      const tId = String(ann.track_id);
+      if (!cocoData.annotationsByTrack[tId]) {
+        cocoData.annotationsByTrack[tId] = [];
+        
+        const colorIdx = trackColors.size % defaultPalette.length;
+        trackColors.set(tId, defaultPalette[colorIdx]);
       }
-      cocoData.annotationsByTrack[ann.track_id].push(ann);
+      cocoData.annotationsByTrack[tId].push(ann);
     }
   });
+
+  // --- CALCULATE TRACK POOLED SCORES ---
+  trackPooledProbs.clear();
+  for (const [tId, trackAnns] of Object.entries(cocoData.annotationsByTrack)) {
+    let sumProb = null;
+    let validCount = 0;
+    trackAnns.forEach(a => {
+      if (a.prob && a.prob.length > 0) {
+        if (!sumProb) sumProb = new Array(a.prob.length).fill(0);
+        for (let i = 0; i < a.prob.length; i++) {
+          sumProb[i] += a.prob[i];
+        }
+        validCount++;
+      }
+    });
+    if (validCount > 0) {
+      trackPooledProbs.set(tId, sumProb.map(v => v / validCount));
+    }
+  }
 
   globalLineOptions = generateCategoryColors(cocoData.categories, overrideLineOptions);
   generateLegend(cocoData.categories, globalLineOptions);
@@ -370,6 +394,20 @@ window.toggleTails = function() {
 // ---- Helper Logic: Pipeline Filtering ----
 
 /**
+ * Non-destructive interceptor to get either the local or pooled probability array.
+ */
+function getEffectiveProb(ann) {
+  if (!ann) return null;
+  if (usePooledScores && ann.track_id !== undefined && ann.track_id !== null) {
+    const tId = String(ann.track_id);
+    if (trackPooledProbs.has(tId)) {
+      return trackPooledProbs.get(tId);
+    }
+  }
+  return ann.prob;
+}
+
+/**
  * Calculates IoU (Intersection over Union) between two annotations.
  * Expects ann.bbox = [x, y, w, h]
  */
@@ -413,16 +451,17 @@ function getRootId(ann) {
  * Uses Root Node score if prob array exists, otherwise uses assigned category score.
  */
 function getFilterScore(ann) {
+  const effProb = getEffectiveProb(ann);
   // If no prob array, check for scalar score, otherwise treat as 100% confidence so it doesn't get filtered out
-  if (!ann.prob || ann.prob.length === 0) {
+  if (!effProb || effProb.length === 0) {
     return ann.score !== undefined ? ann.score : 1.0;
   }
 
   const rootId = getRootId(ann);
   
   // Return score of the root (implicit hierarchy scope)
-  if (ann.prob[rootId] !== undefined) {
-    return ann.prob[rootId];
+  if (effProb[rootId] !== undefined) {
+    return effProb[rootId];
   }
   
   // Fallback
@@ -524,6 +563,14 @@ window.updateFilters = function() {
   drawAnnotations(globalLineOptions);
 }
 
+window.togglePooledScores = function() {
+  const cb = document.getElementById('poolScoresSwitch');
+  usePooledScores = cb ? cb.checked : false;
+  drawAnnotations(globalLineOptions);
+  if (selectedAnnotation) {
+    updateDetailsPanel(selectedAnnotation);
+  }
+}
 
 // ---- Canvas Interaction Logic ----
 
@@ -619,17 +666,18 @@ function updateDetailsPanel(ann) {
   if (detailsPanel) detailsPanel.show();
 
   const originalCategory = cocoData.categories.find(c => c.id === ann.category_id);
+  const effectiveProb = getEffectiveProb(ann);
   
   // --- DRILL DOWN LOGIC ---
   // Start with the Root and drill down as long as Marginal Score > minConfidence
   let displayCategoryName = originalCategory.name;
-  let displayScore = (ann.prob && ann.prob[originalCategory.id] !== undefined) ? ann.prob[originalCategory.id] : (ann.score !== undefined ? ann.score : null);
+  let displayScore = (effectiveProb && effectiveProb[originalCategory.id] !== undefined) ? effectiveProb[originalCategory.id] : (ann.score !== undefined ? ann.score : null);
   
-  if (ann.prob && ann.prob.length > 0) {
+  if (effectiveProb && effectiveProb.length > 0) {
     // 1. Find Root Node
     const rootId = getRootId(ann);
     let currentNode = categoryNodeMap.get(rootId);
-    let currentMarginal = ann.prob[rootId] !== undefined ? ann.prob[rootId] : 0;
+    let currentMarginal = effectiveProb[rootId] !== undefined ? effectiveProb[rootId] : 0;
 
     // If the root itself passes the threshold, we start tracking it
     if (currentMarginal >= minConfidence) {
@@ -643,7 +691,7 @@ function updateDetailsPanel(ann) {
 
         // Find best child based on Marginal Prob directly
         for (const child of currentNode.children) {
-          const childMarginal = ann.prob[child.categoryId] !== undefined ? ann.prob[child.categoryId] : 0;
+          const childMarginal = effectiveProb[child.categoryId] !== undefined ? effectiveProb[child.categoryId] : 0;
           
           if (childMarginal > bestChildMarginal) {
             bestChildMarginal = childMarginal;
@@ -658,30 +706,33 @@ function updateDetailsPanel(ann) {
           currentMarginal = bestChildMarginal;
           
           // Update Display
-          displayCategoryName = currentNode.name;
-          displayScore = currentMarginal;
-        } else {
-          // Stop drilling
-          break;
-        }
-      }
+      displayCategoryName = currentNode.name;
+      displayScore = currentMarginal;
+    } else {
+      // Stop drilling
+      break;
     }
   }
+}
+}
 
-  let html = `
-    <div class="mb-3 p-3 bg-secondary bg-opacity-10 rounded border border-secondary">
-      <h6 class="text-info text-uppercase small fw-bold mb-1">Selected Annotation</h6>
-      <div class="fs-4">${displayCategoryName}</div>
-      ${displayScore !== null ? `<div class="text-light">Marginal Conf: <span class="fw-bold score-highlight">${displayScore.toFixed(4)}</span></div>` : ''}
-      <div class="d-flex justify-content-between mt-2">
-        <span class="small text-secondary">ID: ${ann.id}</span>
-        ${originalCategory.name !== displayCategoryName ? `<span class="small text-secondary fst-italic">Labeled: ${originalCategory.name}</span>` : ''}
-      </div>
-    </div>
-  `;
+let html = `
+<div class="mb-3 p-3 bg-secondary bg-opacity-10 rounded border border-secondary">
+  <h6 class="text-info text-uppercase small fw-bold mb-1">Selected Annotation</h6>
+  <div class="fs-4 d-flex align-items-center">
+    ${displayCategoryName}
+    ${usePooledScores && ann.track_id !== undefined && ann.track_id !== null && trackPooledProbs.has(String(ann.track_id)) ? '<span class="badge bg-primary ms-2 fs-6" title="Scores are averaged across the track">Pooled</span>' : ''}
+  </div>
+  ${displayScore !== null ? `<div class="text-light">Marginal Conf: <span class="fw-bold score-highlight">${displayScore.toFixed(4)}</span></div>` : ''}
+  <div class="d-flex justify-content-between mt-2">
+    <span class="small text-secondary">ID: ${ann.id}${ann.track_id !== undefined && ann.track_id !== null ? ` | Track: ${ann.track_id}` : ''}</span>
+    ${originalCategory.name !== displayCategoryName ? `<span class="small text-secondary fst-italic">Labeled: ${originalCategory.name}</span>` : ''}
+  </div>
+</div>
+`;
 
-  html += `<h6 class="text-secondary text-uppercase small fw-bold mb-3 border-bottom border-secondary pb-2">Class Distribution</h6>`;
-  html += `<div class="d-flex flex-column gap-2">`;
+html += `<h6 class="text-secondary text-uppercase small fw-bold mb-3 border-bottom border-secondary pb-2">Class Distribution</h6>`;
+html += `<div class="d-flex flex-column gap-2">`;
 
   // --- PATH CALCULATION ---
   const truePathNodes = new Set();
@@ -696,12 +747,12 @@ function updateDetailsPanel(ann) {
 
   // 2. Identify Best Path (Downward from Roots using Scores)
   // Only if prob array exists
-  const hasProbs = (ann.prob && ann.prob.length > 0);
+  const hasProbs = (effectiveProb && effectiveProb.length > 0);
   
   if (hasProbs) {
     const getScore = (n) => {
       if (n.categoryId === null) return -1;
-      const val = ann.prob[n.categoryId];
+      const val = effectiveProb[n.categoryId];
       return (typeof val === 'number') ? val : -1;
     };
 
@@ -729,8 +780,8 @@ function updateDetailsPanel(ann) {
 
   // --- RECURSIVE RENDERER ---
   const renderNode = (node) => {
-    let score = (hasProbs && node.categoryId !== null && ann.prob[node.categoryId] !== undefined) 
-                  ? ann.prob[node.categoryId] 
+    let score = (hasProbs && node.categoryId !== null && effectiveProb[node.categoryId] !== undefined) 
+                  ? effectiveProb[node.categoryId] 
                   : null;
     
     // Highlights
@@ -827,8 +878,10 @@ function drawAnnotation(ctx, ann, lineOpts) {
   
   // Resolve Color (Category vs Track)
   let renderColor = lineOpts[category.id]?.color || 'blue';
-  if (colorByTrack && ann.track_id !== undefined && trackColors.has(ann.track_id)) {
-    renderColor = trackColors.get(ann.track_id);
+  const tId = ann.track_id !== undefined && ann.track_id !== null ? String(ann.track_id) : null;
+  
+  if (colorByTrack && tId !== null && trackColors.has(tId)) {
+    renderColor = trackColors.get(tId);
   }
   
   // Clone options and inject our resolved color
@@ -894,8 +947,9 @@ function drawAnnotation(ctx, ann, lineOpts) {
       labelText += ` [Trk:${ann.track_id}]`;
     }
     
-    if (ann.prob && ann.prob[category.id] !== undefined) {
-      labelText += ` (${ann.prob[category.id].toFixed(2)})`;
+    const effectiveProb = getEffectiveProb(ann);
+    if (effectiveProb && effectiveProb[category.id] !== undefined) {
+      labelText += ` (${effectiveProb[category.id].toFixed(2)})`;
     } else if (ann.score !== undefined) {
       labelText += ` (${ann.score.toFixed(2)})`;
     }
@@ -940,9 +994,10 @@ function drawCircle(ctx, pt1, pt2, color) {
 }
 
 function drawMotionTail(ctx, ann, color) {
-  if (!cocoData.annotationsByTrack[ann.track_id]) return;
+  const tId = String(ann.track_id);
+  if (!cocoData.annotationsByTrack[tId]) return;
   
-  const trackAnns = cocoData.annotationsByTrack[ann.track_id];
+  const trackAnns = cocoData.annotationsByTrack[tId];
   const currentImg = cocoData.images[currentIndex];
   if (!currentImg) return;
   
