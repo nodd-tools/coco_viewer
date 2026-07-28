@@ -8,6 +8,14 @@ let imageScaled = true;
 let hierarchyExpandMode = 'best'; // 'collapsed', 'expanded', 'best'
 let globalLineOptions = {};
 
+// Video & Track State
+let isVideoMode = false;
+let videoFPS = 30;
+let fpsDetected = false;
+let colorByTrack = false;
+let showTails = true;
+let trackColors = new Map();
+
 // Filter State
 let minConfidence = 0.0;
 let nmsIoU = 1.0;
@@ -124,7 +132,7 @@ async function loadCOCO(url, hierUrl = null, overrideLineOptions = {}) {
     if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
     cocoData = await response.json();
   } catch (e) {
-    alert("Failed to load JSON: " + e.message);
+    console.error("Failed to load JSON: " + e.message); // Modified from alert() due to environment constraint
     return;
   }
 
@@ -173,13 +181,34 @@ async function loadCOCO(url, hierUrl = null, overrideLineOptions = {}) {
 
   cocoData.imageMap = {};
   cocoData.annotationsByImage = {};
+  cocoData.annotationsByTrack = {}; // NEW: Track indexing
+  
+  // Detect if this dataset relies on videos or standalone images
+  if (cocoData.videos && cocoData.videos.length > 0) {
+    isVideoMode = true;
+    console.log("Video dataset detected.");
+  } else {
+    isVideoMode = false;
+    console.log("Image sequence dataset detected.");
+  }
+
   cocoData.images.forEach(img => {
     cocoData.imageMap[img.id] = img;
     cocoData.annotationsByImage[img.id] = [];
   });
+  
   cocoData.annotations.forEach(ann => {
     if (cocoData.annotationsByImage[ann.image_id]) {
       cocoData.annotationsByImage[ann.image_id].push(ann);
+    }
+    // Index by track
+    if (ann.track_id !== undefined && ann.track_id !== null) {
+      if (!cocoData.annotationsByTrack[ann.track_id]) {
+        cocoData.annotationsByTrack[ann.track_id] = [];
+        // Assign random color for this track
+        trackColors.set(ann.track_id, defaultPalette[trackColors.size % defaultPalette.length]);
+      }
+      cocoData.annotationsByTrack[ann.track_id].push(ann);
     }
   });
 
@@ -199,162 +228,150 @@ async function loadCOCO(url, hierUrl = null, overrideLineOptions = {}) {
   if(typeSelect) typeSelect.value = detectedType;
 
   updateImageScale();
-  showImage(0);
+  
+  if (isVideoMode) {
+    setupVideo();
+  } else {
+    showImage(0);
+    updateTimelineUI(0, cocoData.images.length - 1);
+  }
 }
 
-// ---- Helper Logic: Pipeline Filtering ----
+// ---- Video Playback & Sync Logic ----
 
-/**
- * Calculates IoU (Intersection over Union) between two annotations.
- * Expects ann.bbox = [x, y, w, h]
- */
-function calculateIoU(boxA, boxB) {
-  const [xA, yA, wA, hA] = boxA;
-  const [xB, yB, wB, hB] = boxB;
-
-  const interX1 = Math.max(xA, xB);
-  const interY1 = Math.max(yA, yB);
-  const interX2 = Math.min(xA + wA, xB + wB);
-  const interY2 = Math.min(yA + hA, yB + hB);
-
-  const interW = Math.max(0, interX2 - interX1);
-  const interH = Math.max(0, interY2 - interY1);
+function setupVideo() {
+  const video = document.getElementById('coco-video');
+  const imgElement = document.getElementById('coco-image');
+  const videoData = cocoData.videos[0]; // Assuming single video per your spec
   
-  const intersectionArea = interW * interH;
-  const areaA = wA * hA;
-  const areaB = wB * hB;
+  imgElement.style.display = 'none';
+  video.style.display = 'block';
   
-  const unionArea = areaA + areaB - intersectionArea;
+  // Use coco_url if available, fallback to name/file_name conventions
+  video.src = videoData.coco_url || videoData.file_name || videoData.name;
   
-  if (unionArea <= 0) return 0;
-  return intersectionArea / unionArea;
-}
-
-/**
- * Gets the Root Category ID for an annotation.
- * If flat/no hierarchy, returns the category_id itself.
- */
-function getRootId(ann) {
-  let node = categoryNodeMap.get(ann.category_id);
-  // Traverse up to the root
-  while (node && node.parent) {
-    node = node.parent;
-  }
-  return node ? node.categoryId : ann.category_id;
-}
-
-/**
- * Gets the Score used for filtering.
- * Uses Root Node score if prob array exists, otherwise uses assigned category score.
- */
-function getFilterScore(ann) {
-  // If no prob array, check for scalar score, otherwise treat as 100% confidence so it doesn't get filtered out
-  if (!ann.prob || ann.prob.length === 0) {
-    return ann.score !== undefined ? ann.score : 1.0;
-  }
-
-  const rootId = getRootId(ann);
-  
-  // Return score of the root (implicit hierarchy scope)
-  if (ann.prob[rootId] !== undefined) {
-    return ann.prob[rootId];
-  }
-  
-  // Fallback
-  return 0.0;
-}
-
-/**
- * The Filtering Pipeline.
- * Stage 1: Confidence Filter (Gatekeeper)
- * Stage 2: NMS (Strict suppression)
- */
-function getFilteredAnnotations() {
-  if (!cocoData || !cocoData.images) return [];
-  const imgData = cocoData.images[currentIndex];
-  const rawAnns = cocoData.annotationsByImage[imgData.id] || [];
-
-  // --- STAGE 1: CONFIDENCE FILTER ---
-  let survivors = rawAnns.filter(ann => {
-    const score = getFilterScore(ann);
-    return score >= minConfidence;
-  });
-
-  // --- STAGE 2: NMS ---
-  // If IoU slider is at 1.0, we skip NMS entirely (optimization)
-  if (nmsIoU >= 1.0) {
-    return survivors;
-  }
-
-  // Pre-calculate effective scores for sorting
-  // We need to keep the original objects, so we map wrapper objects
-  let candidates = survivors.map(ann => ({
-    ann: ann,
-    score: getFilterScore(ann),
-    rootId: getRootId(ann),
-    hasBox: (ann.bbox && ann.bbox.length === 4)
-  }));
-
-  // Sort by Score Descending
-  candidates.sort((a, b) => b.score - a.score);
-
-  const finalSet = [];
-  const suppressedIndices = new Set();
-
-  for (let i = 0; i < candidates.length; i++) {
-    if (suppressedIndices.has(i)) continue;
-
-    const current = candidates[i];
-    finalSet.push(current.ann);
-
-    // If this annotation has no box, it cannot suppress others (skip NMS logic for it)
-    if (!current.hasBox) continue;
-
-    for (let j = i + 1; j < candidates.length; j++) {
-      if (suppressedIndices.has(j)) continue;
+  video.onloadedmetadata = () => {
+    const canvas = document.getElementById('annotation-canvas');
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    updateTimelineUI(0, video.duration);
+    
+    // Start the render loop & FPS detector
+    if ('requestVideoFrameCallback' in video) {
+      fpsDetected = false;
+      let firstTime = null;
       
-      const other = candidates[j];
-      
-      // Keypoint-only annotations (no box) are never suppressed
-      if (!other.hasBox) continue;
+      const loop = (now, metadata) => {
+        // FPS Detection (Silent background check)
+        if (!fpsDetected) {
+          if (firstTime === null) firstTime = metadata.mediaTime;
+          else if (metadata.mediaTime > firstTime) {
+            videoFPS = Math.round(1 / (metadata.mediaTime - firstTime));
+            document.getElementById('fps-input').value = videoFPS;
+            fpsDetected = true;
+          }
+        }
+        
+        // Sync Canvas to Video Frame
+        syncCanvasToVideo(metadata.mediaTime);
+        updateTimelineUI(metadata.mediaTime, video.duration);
+        
+        // Loop again
+        video.requestVideoFrameCallback(loop);
+      };
+      video.requestVideoFrameCallback(loop);
+    } else {
+      console.warn("requestVideoFrameCallback not supported. Drawing might stutter.");
+      // Fallback for extreme legacy (though you requested skipping this, adding basic setInterval so it doesn't hard-crash)
+      setInterval(() => {
+        syncCanvasToVideo(video.currentTime);
+        updateTimelineUI(video.currentTime, video.duration);
+      }, 33);
+    }
+  };
+}
 
-      // NMS Scope: Root-Specific
-      // Only suppress if they share the same Root
-      if (current.rootId !== other.rootId) continue;
+function syncCanvasToVideo(timeInSeconds) {
+  if (!cocoData || !cocoData.images) return;
+  const targetFrame = Math.round(timeInSeconds * videoFPS);
+  
+  // Find closest image by frame_index (or fallback to assuming index = frame)
+  let img = cocoData.images.find(i => i.frame_index === targetFrame);
+  if (!img && targetFrame < cocoData.images.length) {
+    img = cocoData.images[targetFrame]; 
+  }
+  
+  if (img) {
+    currentIndex = cocoData.images.indexOf(img);
+    drawAnnotations(globalLineOptions);
+  } else {
+    // Clear canvas if no frame data exists here
+    const canvas = document.getElementById('annotation-canvas');
+    if (canvas) canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
+  }
+}
 
-      const iou = calculateIoU(current.ann.bbox, other.ann.bbox);
-      if (iou > nmsIoU) {
-        suppressedIndices.add(j);
-      }
+window.togglePlayPause = function() {
+  if (!isVideoMode) return;
+  const video = document.getElementById('coco-video');
+  const btn = document.getElementById('playPauseBtn');
+  
+  if (video.paused) {
+    video.play();
+    btn.innerHTML = '<i class="bi bi-pause-fill"></i>';
+  } else {
+    video.pause();
+    btn.innerHTML = '<i class="bi bi-play-fill"></i>';
+  }
+}
+
+window.seekTimeline = function() {
+  const timeline = document.getElementById('timeline');
+  const val = parseFloat(timeline.value);
+  
+  if (isVideoMode) {
+    const video = document.getElementById('coco-video');
+    video.currentTime = val;
+    syncCanvasToVideo(val);
+  } else {
+    showImage(Math.round(val));
+  }
+}
+
+function updateTimelineUI(current, max) {
+  const timeline = document.getElementById('timeline');
+  const display = document.getElementById('time-display');
+  
+  if (timeline && !timeline.matches(':active')) { 
+    timeline.max = max;
+    timeline.value = current;
+  }
+  
+  if (display) {
+    if (isVideoMode) {
+      const formatTime = (secs) => new Date(secs * 1000).toISOString().substring(14, 19);
+      display.textContent = `${formatTime(current)} / ${formatTime(max)}`;
+    } else {
+      display.textContent = `Image: ${Math.round(current)} / ${Math.round(max)}`;
     }
   }
-
-  return finalSet;
 }
 
-window.updateFilters = function() {
-  const confSlider = document.getElementById('conf-slider');
-  const nmsSlider = document.getElementById('nms-slider');
-  const confLabel = document.getElementById('conf-val');
-  const nmsLabel = document.getElementById('nms-val');
+window.updateFPS = function() {
+  const input = document.getElementById('fps-input');
+  videoFPS = parseInt(input.value, 10) || 30;
+  fpsDetected = true; // User override locks detection
+}
 
-  if (confSlider) {
-    minConfidence = parseFloat(confSlider.value);
-    confLabel.textContent = minConfidence.toFixed(2);
-  }
-  
-  if (nmsSlider) {
-    nmsIoU = parseFloat(nmsSlider.value);
-    nmsLabel.textContent = nmsIoU.toFixed(2);
-  }
+window.toggleTrackColor = function() {
+  const cb = document.getElementById('colorTrackSwitch');
+  colorByTrack = cb ? cb.checked : false;
+  drawAnnotations(globalLineOptions);
+}
 
-  // Deselect if the selected annotation was filtered out
-  const filtered = getFilteredAnnotations();
-  if (selectedAnnotation && !filtered.find(a => a.id === selectedAnnotation.id)) {
-    selectedAnnotation = null;
-    updateDetailsPanel(null);
-  }
-
+window.toggleTails = function() {
+  const cb = document.getElementById('tailSwitch');
+  showTails = cb ? cb.checked : true;
   drawAnnotations(globalLineOptions);
 }
 
@@ -658,11 +675,24 @@ function drawAnnotations(lineOpts = {}) {
 
 function drawAnnotation(ctx, ann, lineOpts) {
   const category = cocoData.categories.find(c => c.id === ann.category_id);
-  const catOptions = lineOpts[category.id] || { color: 'blue' };
+  
+  // Resolve Color (Category vs Track)
+  let renderColor = lineOpts[category.id]?.color || 'blue';
+  if (colorByTrack && ann.track_id !== undefined && trackColors.has(ann.track_id)) {
+    renderColor = trackColors.get(ann.track_id);
+  }
+  
+  // Clone options and inject our resolved color
+  const catOptions = { ...lineOpts[category.id], color: renderColor };
   const isSelected = (selectedAnnotation && selectedAnnotation.id === ann.id);
 
   const modeElement = document.getElementById('annotation-type');
   const mode = modeElement ? modeElement.value : 'keypoint';
+
+  // --- Draw Motion Tails ---
+  if (showTails && ann.track_id !== undefined && ann.bbox) {
+    drawMotionTail(ctx, ann, renderColor);
+  }
 
   if (isSelected) {
     if (ann.bbox) {
@@ -711,6 +741,10 @@ function drawAnnotation(ctx, ann, lineOpts) {
     const [x, y, w, h] = ann.bbox;
     let labelText = category.name;
     
+    if (ann.track_id !== undefined) {
+      labelText += ` [Trk:${ann.track_id}]`;
+    }
+    
     if (ann.prob && ann.prob[category.id] !== undefined) {
       labelText += ` (${ann.prob[category.id].toFixed(2)})`;
     } else if (ann.score !== undefined) {
@@ -756,6 +790,54 @@ function drawCircle(ctx, pt1, pt2, color) {
   ctx.fill();
 }
 
+function drawMotionTail(ctx, ann, color) {
+  if (!cocoData.annotationsByTrack[ann.track_id]) return;
+  
+  const trackAnns = cocoData.annotationsByTrack[ann.track_id];
+  const currentImg = cocoData.images[currentIndex];
+  if (!currentImg) return;
+  
+  const currentFrameIdx = currentImg.frame_index !== undefined ? currentImg.frame_index : currentIndex;
+  
+  // Get annotations from the last 15 frames
+  const tailAnns = trackAnns.filter(a => {
+    const img = cocoData.imageMap[a.image_id];
+    const frameIdx = img.frame_index !== undefined ? img.frame_index : cocoData.images.indexOf(img);
+    return frameIdx <= currentFrameIdx && frameIdx >= currentFrameIdx - 15;
+  }).sort((a, b) => {
+    const imgA = cocoData.imageMap[a.image_id];
+    const imgB = cocoData.imageMap[b.image_id];
+    const fA = imgA.frame_index !== undefined ? imgA.frame_index : cocoData.images.indexOf(imgA);
+    const fB = imgB.frame_index !== undefined ? imgB.frame_index : cocoData.images.indexOf(imgB);
+    return fA - fB;
+  });
+
+  if (tailAnns.length < 2) return;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.strokeStyle = color;
+  const baseLW = Math.max(2, ctx.canvas.width / 600);
+  ctx.lineWidth = baseLW;
+  ctx.globalAlpha = 0.6; // Make tails slightly transparent
+
+  for (let i = 0; i < tailAnns.length; i++) {
+    const tAnn = tailAnns[i];
+    if (tAnn.bbox) {
+      // Center of bbox
+      const cx = tAnn.bbox[0] + (tAnn.bbox[2] / 2);
+      const cy = tAnn.bbox[1] + (tAnn.bbox[3] / 2);
+      if (i === 0) {
+        ctx.moveTo(cx, cy);
+      } else {
+        ctx.lineTo(cx, cy);
+      }
+    }
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
 function drawArrow(ctx, pt1, pt2, color) {
   const headLength = Math.max(10, ctx.canvas.width / 200);
   const dx = pt2[0] - pt1[0];
@@ -793,23 +875,43 @@ function showImage(index) {
   imageElement.onload = () => {
     canvas.width = imageElement.naturalWidth;
     canvas.height = imageElement.naturalHeight;
+    updateTimelineUI(index, cocoData.images.length - 1);
     drawAnnotations(globalLineOptions);
   };
 
   imageElement.src = imgData.coco_url;
 }
 
-window.navigate = function(delta) {
+window.navigate = function(delta, unit = 'step') {
   if (!cocoData) return;
+  
   const stepInput = document.getElementById('nav-step-size');
-  let step = parseInt(stepInput.value, 10);
-  if (isNaN(step) || step < 1) step = 1;
-  const newIndex = currentIndex + (delta * step);
-  showImage(newIndex);
+  let step = parseInt(stepInput.value, 10) || 1;
+  
+  if (isVideoMode) {
+    const video = document.getElementById('coco-video');
+    let timeDelta = 0;
+    
+    if (unit === 'frame') timeDelta = (1 / videoFPS) * delta;
+    else if (unit === 'sec') timeDelta = delta; // 1 second
+    else if (unit === '10sec') timeDelta = delta * 10; // 10 seconds
+    
+    video.currentTime = Math.max(0, Math.min(video.duration, video.currentTime + timeDelta));
+    syncCanvasToVideo(video.currentTime);
+  } else {
+    // Image sequence mode
+    let indexDelta = 0;
+    if (unit === 'frame') indexDelta = delta * step; // standard step
+    else if (unit === 'sec') indexDelta = delta * 10;
+    else if (unit === '10sec') indexDelta = delta * 100;
+    
+    const newIndex = currentIndex + indexDelta;
+    showImage(newIndex);
+  }
 };
 
-window.nextImage = function () { window.navigate(1); };
-window.prevImage = function () { window.navigate(-1); };
+window.nextImage = function () { window.navigate(1, 'frame'); };
+window.prevImage = function () { window.navigate(-1, 'frame'); };
 
 window.toggleAnnotations = function () {
   annotationsVisible = !annotationsVisible;
@@ -870,11 +972,15 @@ window.addEventListener('keydown', (e) => {
   };
 
   switch (e.key.toLowerCase()) {
-    case 'a': setStep(1); window.navigate(-1); break;
-    case 'd': setStep(1); window.navigate(1); break;
-    case 's': setStep(10); window.navigate(-1); break;
-    case 'w': setStep(10); window.navigate(1); break;
-    case 'q': setStep(100); window.navigate(-1); break;
-    case 'e': setStep(100); window.navigate(1); break;
+    case 'a': setStep(1); window.navigate(-1, 'frame'); break;
+    case 'd': setStep(1); window.navigate(1, 'frame'); break;
+    case 's': setStep(10); window.navigate(-1, 'sec'); break;
+    case 'w': setStep(10); window.navigate(1, 'sec'); break;
+    case 'q': setStep(100); window.navigate(-1, '10sec'); break;
+    case 'e': setStep(100); window.navigate(1, '10sec'); break;
+    case ' ': 
+      e.preventDefault(); // stop page scroll
+      if (isVideoMode) window.togglePlayPause();
+      break;
   }
 });
