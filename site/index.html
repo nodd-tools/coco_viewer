@@ -108,7 +108,7 @@
            <span id="time-display" class="small font-monospace text-secondary">00:00 / 00:00</span>
            <div class="d-flex align-items-center gap-2">
              <label for="fps-input" class="small text-secondary mb-0">FPS:</label>
-             <input type="number" id="fps-input" class="form-control form-control-sm bg-dark text-light border-secondary" style="width: 60px;" value="30" onchange="updateFPS()">
+             <input type="number" id="fps-input" class="form-control form-control-sm bg-dark text-light border-secondary" style="width: 60px;" value="30" step="any" onchange="updateFPS()">
            </div>
         </div>
 
@@ -124,11 +124,25 @@
         <label class="form-label text-secondary fw-bold text-uppercase small">View Settings</label>
         
         <div class="mb-3">
-          <label for="annotation-type" class="form-label small">Annotation Format</label>
-          <select class="form-select bg-dark text-light border-secondary" id="annotation-type" onchange="updateAnnotationType()">
-            <option value="keypoint">Keypoints</option>
-            <option value="bbox">Bounding Boxes</option>
-          </select>
+          <label class="form-label small text-secondary mb-2">Annotation Layers</label>
+          <div class="ps-1">
+            <div class="form-check mb-1">
+              <input class="form-check-input" type="checkbox" id="layer-segmentation" disabled onchange="updateAnnotationLayers()">
+              <label class="form-check-label" for="layer-segmentation">Segmentation</label>
+            </div>
+            <div class="form-check mb-1">
+              <input class="form-check-input" type="checkbox" id="layer-bbox" disabled onchange="updateAnnotationLayers()">
+              <label class="form-check-label" for="layer-bbox">Bounding Boxes</label>
+            </div>
+            <div class="form-check mb-1">
+              <input class="form-check-input" type="checkbox" id="layer-keypoint" disabled onchange="updateAnnotationLayers()">
+              <label class="form-check-label" for="layer-keypoint">Keypoints</label>
+            </div>
+            <div class="form-check mb-1">
+              <input class="form-check-input" type="checkbox" id="layer-tracks" disabled onchange="updateAnnotationLayers()">
+              <label class="form-check-label" for="layer-tracks">Track Motion Tails</label>
+            </div>
+          </div>
         </div>
 
         <div class="form-check form-switch mb-3">
@@ -148,14 +162,10 @@
           <label class="form-check-label" for="scaleSwitch">Scale Media to Fit</label>
         </div>
 
-        <!-- Track Visualization Toggles -->
+        <!-- Track Coloring Toggle -->
         <div class="form-check form-switch mb-3">
           <input class="form-check-input" type="checkbox" role="switch" id="colorTrackSwitch" onclick="toggleTrackColor()">
           <label class="form-check-label" for="colorTrackSwitch">Color by Track ID</label>
-        </div>
-        <div class="form-check form-switch mb-3">
-          <input class="form-check-input" type="checkbox" role="switch" id="tailSwitch" checked onclick="toggleTails()">
-          <label class="form-check-label" for="tailSwitch">Show Track Motion Tails</label>
         </div>
 
         <!-- Hierarchy Expansion Mode -->

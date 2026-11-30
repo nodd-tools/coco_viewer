@@ -13,7 +13,10 @@ let isVideoMode = false;
 let videoFPS = 30;
 let fpsDetected = false;
 let colorByTrack = false;
-let showTails = true;
+let showSegmentation = false;
+let showBbox = false;
+let showKeypoints = false;
+let showTails = false;
 let trackColors = new Map();
 
 // Filter State
@@ -239,17 +242,33 @@ async function loadCOCO(url, hierUrl = null, overrideLineOptions = {}) {
   globalLineOptions = generateCategoryColors(cocoData.categories, overrideLineOptions);
   generateLegend(cocoData.categories, globalLineOptions);
 
-  const typeSelect = document.getElementById('annotation-type');
-  let detectedType = 'keypoint'; 
-  const validAnn = cocoData.annotations.find(a => (a.keypoints && a.keypoints.length) || a.bbox);
-  if (validAnn) {
-    if (validAnn.keypoints && validAnn.keypoints.length > 0) {
-      detectedType = 'keypoint';
-    } else if (validAnn.bbox && validAnn.bbox.length === 4) {
-      detectedType = 'bbox';
+  // Detect available annotation layers and enable/check all present types
+  const hasSegmentation = cocoData.annotations.some(a => isValidSegmentation(a.segmentation));
+  const hasBbox = cocoData.annotations.some(a => Array.isArray(a.bbox) && a.bbox.length === 4);
+  const hasKeypoints = cocoData.annotations.some(a => Array.isArray(a.keypoints) && a.keypoints.length > 0);
+  const hasTracks = Object.keys(cocoData.annotationsByTrack).length > 0;
+
+  const configureLayerCheckbox = (id, available) => {
+    const cb = document.getElementById(id);
+    if (!cb) return false;
+    cb.disabled = !available;
+    cb.checked = available;
+    return available;
+  };
+
+  showSegmentation = configureLayerCheckbox('layer-segmentation', hasSegmentation);
+  showBbox = configureLayerCheckbox('layer-bbox', hasBbox);
+  showKeypoints = configureLayerCheckbox('layer-keypoint', hasKeypoints);
+  showTails = configureLayerCheckbox('layer-tracks', hasTracks);
+
+  const colorTrackCb = document.getElementById('colorTrackSwitch');
+  if (colorTrackCb) {
+    colorTrackCb.disabled = !hasTracks;
+    if (!hasTracks) {
+      colorTrackCb.checked = false;
+      colorByTrack = false;
     }
   }
-  if(typeSelect) typeSelect.value = detectedType;
 
   updateImageScale();
   
@@ -415,9 +434,17 @@ window.toggleTrackColor = function() {
   drawAnnotations(globalLineOptions);
 }
 
-window.toggleTails = function() {
-  const cb = document.getElementById('tailSwitch');
-  showTails = cb ? cb.checked : true;
+window.updateAnnotationLayers = function() {
+  const segCb = document.getElementById('layer-segmentation');
+  const bboxCb = document.getElementById('layer-bbox');
+  const kpCb = document.getElementById('layer-keypoint');
+  const trackCb = document.getElementById('layer-tracks');
+
+  showSegmentation = segCb ? (segCb.checked && !segCb.disabled) : false;
+  showBbox = bboxCb ? (bboxCb.checked && !bboxCb.disabled) : false;
+  showKeypoints = kpCb ? (kpCb.checked && !kpCb.disabled) : false;
+  showTails = trackCb ? (trackCb.checked && !trackCb.disabled) : false;
+
   drawAnnotations(globalLineOptions);
 }
 
@@ -919,8 +946,10 @@ function drawAnnotation(ctx, ann, lineOpts) {
   const catOptions = { ...lineOpts[category.id], color: renderColor };
   const isSelected = (selectedAnnotation && selectedAnnotation.id === ann.id);
 
-  const modeElement = document.getElementById('annotation-type');
-  const mode = modeElement ? modeElement.value : 'keypoint';
+  // --- Draw Segmentation (Back Layer) ---
+  if (showSegmentation && ann.segmentation) {
+    drawSegmentation(ctx, ann.segmentation, renderColor);
+  }
 
   // --- Draw Motion Tails ---
   if (showTails && ann.track_id !== undefined && ann.bbox) {
@@ -939,34 +968,32 @@ function drawAnnotation(ctx, ann, lineOpts) {
     }
   }
 
-  if (mode === 'bbox') {
-    if (ann.bbox) {
-      const [x, y, w, h] = ann.bbox;
-      ctx.strokeStyle = catOptions.color;
-      const baseLW = Math.max(3, ctx.canvas.width / 500); 
-      ctx.lineWidth = baseLW; 
-      ctx.strokeRect(x, y, w, h);
-    }
-  } else {
+  if (showBbox && ann.bbox) {
+    const [x, y, w, h] = ann.bbox;
+    ctx.strokeStyle = catOptions.color;
+    const baseLW = Math.max(3, ctx.canvas.width / 500); 
+    ctx.lineWidth = baseLW; 
+    ctx.strokeRect(x, y, w, h);
+  }
+
+  if (showKeypoints && ann.keypoints) {
     const kp = ann.keypoints;
-    if (kp) {
-      const points = [];
-      for (let i = 0; i < kp.length; i += 3) {
-        points.push([kp[i], kp[i + 1]]);
-      }
-      if (category.skeleton) {
-        const baseLW = Math.max(2, ctx.canvas.width / 600);
-        ctx.lineWidth = baseLW;
-        category.skeleton.forEach(([i, j]) => {
-          const pt1 = points[i - 1];
-          const pt2 = points[j - 1];
-          if (pt1 && pt2) {
-            const edgeOpts = (catOptions.end && catOptions.end[j]) || {};
-            const lineEnd = edgeOpts.lineEnd || 'circle';
-            drawEdge(ctx, pt1, pt2, catOptions.color, lineEnd);
-          }
-        });
-      }
+    const points = [];
+    for (let i = 0; i < kp.length; i += 3) {
+      points.push([kp[i], kp[i + 1]]);
+    }
+    if (category.skeleton) {
+      const baseLW = Math.max(2, ctx.canvas.width / 600);
+      ctx.lineWidth = baseLW;
+      category.skeleton.forEach(([i, j]) => {
+        const pt1 = points[i - 1];
+        const pt2 = points[j - 1];
+        if (pt1 && pt2) {
+          const edgeOpts = (catOptions.end && catOptions.end[j]) || {};
+          const lineEnd = edgeOpts.lineEnd || 'circle';
+          drawEdge(ctx, pt1, pt2, catOptions.color, lineEnd);
+        }
+      });
     }
   }
 
@@ -1022,6 +1049,130 @@ function drawCircle(ctx, pt1, pt2, color) {
   ctx.arc(...pt2, r, 0, 2 * Math.PI);
   ctx.fillStyle = color;
   ctx.fill();
+}
+
+function isValidSegmentation(seg) {
+  if (!seg) return false;
+  if (Array.isArray(seg)) return seg.length > 0;
+  if (typeof seg === 'object') {
+    if (seg.counts !== undefined) {
+      return Array.isArray(seg.counts) ? seg.counts.length > 0 : String(seg.counts).length > 0;
+    }
+    if (Array.isArray(seg.exterior)) return seg.exterior.length > 0;
+  }
+  return false;
+}
+
+/**
+ * Decodes a COCO compressed RLE string (LEB128) into an array of run lengths.
+ */
+function decodeCompressedRLE(rleString) {
+  const counts = [];
+  let p = 0;
+  const len = rleString.length;
+  while (p < len) {
+    let x = 0;
+    let k = 0;
+    let more = 1;
+    while (more && p < len) {
+      const c = rleString.charCodeAt(p) - 48;
+      x |= (c & 0x1f) << (5 * k);
+      more = c & 0x20;
+      p++;
+      k++;
+      if (!more && (c & 0x10)) {
+        x |= -1 << (5 * k);
+      }
+    }
+    if (counts.length > 2) {
+      x += counts[counts.length - 2];
+    }
+    counts.push(x);
+  }
+  return counts;
+}
+
+function drawSegmentation(ctx, segmentation, color) {
+  ctx.save();
+  ctx.fillStyle = color;
+  ctx.globalAlpha = 0.28;
+
+  // Case 1: RLE Mask (uncompressed array or compressed COCO string)
+  if (!Array.isArray(segmentation) && typeof segmentation === 'object' && segmentation.counts !== undefined) {
+    const dims = segmentation.size || segmentation.shape;
+    if (!dims || dims.length < 2) {
+      ctx.restore();
+      return;
+    }
+    const [h, w] = dims;
+    const order = segmentation.order || 'F';
+    const counts = typeof segmentation.counts === 'string'
+      ? decodeCompressedRLE(segmentation.counts)
+      : segmentation.counts;
+
+    ctx.beginPath();
+    let pos = 0;
+    for (let i = 0; i < counts.length; i++) {
+      const runLen = counts[i];
+      if (i % 2 === 1 && runLen > 0) {
+        let cur = pos;
+        let rem = runLen;
+        if (order === 'C') {
+          while (rem > 0) {
+            const y = Math.floor(cur / w);
+            const x = cur % w;
+            const span = Math.min(rem, w - x);
+            ctx.rect(x, y, span, 1);
+            cur += span;
+            rem -= span;
+          }
+        } else {
+          // Column-major ('F') order (COCO / KWCOCO standard)
+          while (rem > 0) {
+            const x = Math.floor(cur / h);
+            const y = cur % h;
+            const span = Math.min(rem, h - y);
+            ctx.rect(x, y, 1, span);
+            cur += span;
+            rem -= span;
+          }
+        }
+      }
+      pos += runLen;
+    }
+    ctx.fill();
+    ctx.restore();
+    return;
+  }
+
+  // Case 2: Polygons (MSCOCO flat arrays or KWCOCO {exterior, interiors})
+  const polys = Array.isArray(segmentation) ? segmentation : [segmentation];
+  ctx.beginPath();
+  for (const poly of polys) {
+    if (Array.isArray(poly) && poly.length >= 6 && typeof poly[0] === 'number') {
+      ctx.moveTo(poly[0], poly[1]);
+      for (let i = 2; i < poly.length; i += 2) {
+        ctx.lineTo(poly[i], poly[i + 1]);
+      }
+      ctx.closePath();
+    } else if (poly && Array.isArray(poly.exterior) && poly.exterior.length >= 3) {
+      const traceRing = (ring) => {
+        ctx.moveTo(ring[0][0], ring[0][1]);
+        for (let i = 1; i < ring.length; i++) {
+          ctx.lineTo(ring[i][0], ring[i][1]);
+        }
+        ctx.closePath();
+      };
+      traceRing(poly.exterior);
+      if (Array.isArray(poly.interiors)) {
+        for (const hole of poly.interiors) {
+          if (hole.length >= 3) traceRing(hole);
+        }
+      }
+    }
+  }
+  ctx.fill('evenodd');
+  ctx.restore();
 }
 
 function drawMotionTail(ctx, ann, color) {
@@ -1158,10 +1309,6 @@ window.toggleLabels = function () {
   labelsVisible = !labelsVisible;
   drawAnnotations(globalLineOptions);
 }
-
-window.updateAnnotationType = function () {
-  drawAnnotations(globalLineOptions);
-};
 
 window.toggleImageScale = function () {
   const checkbox = document.getElementById('scaleSwitch');
