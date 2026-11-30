@@ -12,6 +12,7 @@ let globalLineOptions = {};
 let isVideoMode = false;
 let videoFPS = 30;
 let fpsDetected = false;
+let currentVideoFrame = 0;
 let colorByTrack = false;
 let showTails = true;
 let trackColors = new Map();
@@ -282,6 +283,7 @@ function setupVideo() {
     
     // Start the render loop & FPS detector
     fpsDetected = false;
+    currentVideoFrame = 0;
     let firstTime = null;
     
     const loop = (now, metadata) => {
@@ -309,6 +311,7 @@ function setupVideo() {
 function syncCanvasToVideo(timeInSeconds) {
   if (!cocoData || !cocoData.images) return;
   const targetFrame = Math.round(timeInSeconds * videoFPS);
+  currentVideoFrame = targetFrame;
   
   // Find closest image by frame_index (or fallback to assuming index = frame)
   let img = cocoData.images.find(i => i.frame_index === targetFrame);
@@ -347,7 +350,7 @@ window.seekTimeline = function() {
   if (isVideoMode) {
     const video = document.getElementById('coco-video');
     video.currentTime = val;
-    syncCanvasToVideo(val);
+    // Let requestVideoFrameCallback sync the canvas once the frame is presented
   } else {
     showImage(Math.round(val));
   }
@@ -1094,14 +1097,20 @@ window.navigate = function(delta, unit = 'step') {
   
   if (isVideoMode) {
     const video = document.getElementById('coco-video');
-    let timeDelta = 0;
+    if (!Number.isFinite(video.duration)) return;
+
+    let frameDelta = 0;
     
-    if (unit === 'frame') timeDelta = (1 / videoFPS) * delta;
-    else if (unit === 'sec') timeDelta = delta; // 1 second
-    else if (unit === '10sec') timeDelta = delta * 10; // 10 seconds
+    if (unit === 'frame') frameDelta = delta * step;
+    else if (unit === 'sec') frameDelta = Math.round(delta * videoFPS);
+    else if (unit === '10sec') frameDelta = Math.round(delta * 10 * videoFPS);
     
-    video.currentTime = Math.max(0, Math.min(video.duration, video.currentTime + timeDelta));
-    syncCanvasToVideo(video.currentTime);
+    const maxFrame = Math.max(0, Math.floor(video.duration * videoFPS) - 1);
+    currentVideoFrame = Math.max(0, Math.min(maxFrame, currentVideoFrame + frameDelta));
+    
+    // Seek to the midpoint of the target frame to avoid boundary drift;
+    // requestVideoFrameCallback will draw annotations once the frame is presented
+    video.currentTime = Math.min(video.duration, (currentVideoFrame + 0.5) / videoFPS);
   } else {
     // Image sequence mode
     let indexDelta = 0;
