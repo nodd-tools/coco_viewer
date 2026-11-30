@@ -12,7 +12,6 @@ let globalLineOptions = {};
 let isVideoMode = false;
 let videoFPS = 30;
 let fpsDetected = false;
-let currentVideoFrame = 0;
 let colorByTrack = false;
 let showTails = true;
 let trackColors = new Map();
@@ -283,35 +282,64 @@ function setupVideo() {
     
     // Start the render loop & FPS detector
     fpsDetected = false;
-    currentVideoFrame = 0;
-    let firstTime = null;
+    let prevTime = null;
+    let prevFrames = null;
+    let isProbing = true;
     
     const loop = (now, metadata) => {
-      // FPS Detection (Silent background check)
+      // FPS Detection: only measure across consecutive frames during active playback
       if (!fpsDetected) {
-        if (firstTime === null) firstTime = metadata.mediaTime;
-        else if (metadata.mediaTime > firstTime) {
-          videoFPS = Math.round(1 / (metadata.mediaTime - firstTime));
-          document.getElementById('fps-input').value = videoFPS;
-          fpsDetected = true;
+        if (video.paused || video.seeking) {
+          prevTime = null;
+          prevFrames = null;
+        } else {
+          if (
+            prevTime !== null &&
+            metadata.mediaTime > prevTime &&
+            metadata.presentedFrames - prevFrames === 1
+          ) {
+            const rawFPS = 1 / (metadata.mediaTime - prevTime);
+            if (rawFPS > 0 && isFinite(rawFPS)) {
+              videoFPS = Number(rawFPS.toFixed(3));
+              document.getElementById('fps-input').value = videoFPS;
+              fpsDetected = true;
+            }
+          }
+          prevTime = metadata.mediaTime;
+          prevFrames = metadata.presentedFrames;
+        }
+
+        // Stop the startup probe once FPS is locked (or after a 0.5s safety timeout)
+        if (isProbing && (fpsDetected || metadata.mediaTime > 0.5)) {
+          isProbing = false;
+          video.pause();
+          video.currentTime = 0;
         }
       }
       
-      // Sync Canvas to Video Frame
-      syncCanvasToVideo(metadata.mediaTime);
-      updateTimelineUI(metadata.mediaTime, video.duration);
+      // Sync Canvas to Video Frame (skip intermediate probe frames to avoid flicker)
+      if (!isProbing) {
+        syncCanvasToVideo(metadata.mediaTime);
+        updateTimelineUI(metadata.mediaTime, video.duration);
+      }
       
       // Loop again
       video.requestVideoFrameCallback(loop);
     };
     video.requestVideoFrameCallback(loop);
+
+    // Trigger silent 2-frame playback probe to detect true FPS before user seeks
+    video.play().catch(err => {
+      console.warn("Auto-play FPS probe blocked:", err);
+      isProbing = false;
+      syncCanvasToVideo(0);
+    });
   };
 }
 
 function syncCanvasToVideo(timeInSeconds) {
   if (!cocoData || !cocoData.images) return;
   const targetFrame = Math.round(timeInSeconds * videoFPS);
-  currentVideoFrame = targetFrame;
   
   // Find closest image by frame_index (or fallback to assuming index = frame)
   let img = cocoData.images.find(i => i.frame_index === targetFrame);
@@ -377,7 +405,7 @@ function updateTimelineUI(current, max) {
 
 window.updateFPS = function() {
   const input = document.getElementById('fps-input');
-  videoFPS = parseInt(input.value, 10) || 30;
+  videoFPS = parseFloat(input.value) || 30;
   fpsDetected = true; // User override locks detection
 }
 
@@ -1097,20 +1125,13 @@ window.navigate = function(delta, unit = 'step') {
   
   if (isVideoMode) {
     const video = document.getElementById('coco-video');
-    if (!Number.isFinite(video.duration)) return;
-
-    let frameDelta = 0;
+    let timeDelta = 0;
     
-    if (unit === 'frame') frameDelta = delta * step;
-    else if (unit === 'sec') frameDelta = Math.round(delta * videoFPS);
-    else if (unit === '10sec') frameDelta = Math.round(delta * 10 * videoFPS);
+    if (unit === 'frame') timeDelta = (1 / videoFPS) * delta;
+    else if (unit === 'sec') timeDelta = delta; // 1 second
+    else if (unit === '10sec') timeDelta = delta * 10; // 10 seconds
     
-    const maxFrame = Math.max(0, Math.floor(video.duration * videoFPS) - 1);
-    currentVideoFrame = Math.max(0, Math.min(maxFrame, currentVideoFrame + frameDelta));
-    
-    // Seek to the midpoint of the target frame to avoid boundary drift;
-    // requestVideoFrameCallback will draw annotations once the frame is presented
-    video.currentTime = Math.min(video.duration, (currentVideoFrame + 0.5) / videoFPS);
+    video.currentTime = Math.max(0, Math.min(video.duration, video.currentTime + timeDelta));
   } else {
     // Image sequence mode
     let indexDelta = 0;
