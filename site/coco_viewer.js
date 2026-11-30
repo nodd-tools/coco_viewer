@@ -776,7 +776,12 @@ function updateDetailsPanel(ann) {
 
 let html = `
 <div class="mb-3 p-3 bg-secondary bg-opacity-10 rounded border border-secondary">
-  <h6 class="text-info text-uppercase small fw-bold mb-1">Selected Annotation</h6>
+  <div class="d-flex justify-content-between align-items-center mb-1">
+    <h6 class="text-info text-uppercase small fw-bold mb-0">Selected Annotation</h6>
+    <button type="button" id="copy-ann-btn" class="btn btn-outline-secondary btn-sm py-0 px-2" onclick="copySelectedAnnotation()" title="Copy raw annotation JSON">
+      <i class="bi bi-clipboard"></i> Copy JSON
+    </button>
+  </div>
   <div class="fs-4 d-flex align-items-center">
     ${displayCategoryName}
     ${usePooledScores && ann.track_id !== undefined && ann.track_id !== null && trackPooledProbs.has(String(ann.track_id)) ? '<span class="badge bg-primary ms-2 fs-6" title="Scores are averaged across the track">Pooled</span>' : ''}
@@ -905,6 +910,50 @@ html += `<div class="d-flex flex-column gap-2">`;
   html += `</div>`;
   contentDiv.innerHTML = html;
 }
+
+window.copySelectedAnnotation = async function() {
+  if (!selectedAnnotation) return;
+  const jsonStr = JSON.stringify(selectedAnnotation);
+  const btn = document.getElementById('copy-ann-btn');
+
+  let copied = false;
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    try {
+      await navigator.clipboard.writeText(jsonStr);
+      copied = true;
+    } catch (err) {
+      console.warn('Clipboard API failed, falling back to legacy copy:', err);
+    }
+  }
+
+  if (!copied) {
+    const textarea = document.createElement('textarea');
+    textarea.value = jsonStr;
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.select();
+    try {
+      copied = document.execCommand('copy');
+    } catch (err) {
+      console.error('Legacy copy failed:', err);
+    }
+    document.body.removeChild(textarea);
+  }
+
+  if (btn && copied) {
+    btn.innerHTML = '<i class="bi bi-check-lg"></i> Copied';
+    btn.classList.remove('btn-outline-secondary');
+    btn.classList.add('btn-success');
+    setTimeout(() => {
+      if (btn.isConnected) {
+        btn.innerHTML = '<i class="bi bi-clipboard"></i> Copy JSON';
+        btn.classList.remove('btn-success');
+        btn.classList.add('btn-outline-secondary');
+      }
+    }, 1500);
+  }
+};
 
 window.updateHierarchyExpandMode = function() {
   const el = document.getElementById('hierarchy-expand');
