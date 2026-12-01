@@ -1,8 +1,6 @@
-import { removeSmallRegions, decodeCroppedRle, computeTightBbox } from './mask_postprocess.js';
+import { DatasetManager, DEFAULT_PALETTE, decodeCompressedRLE } from './dataset_manager.js';
 
-let cocoData;
-let hierarchyRoots = null; // Will hold the root nodes of the hierarchy tree
-let categoryNodeMap = new Map(); // Global lookup: categoryId -> Node
+const dataset = new DatasetManager();
 let currentIndex = 0;
 let annotationsVisible = true;
 let labelsVisible = false; // Toggle for text labels
@@ -10,8 +8,7 @@ let imageScaled = true;
 let hierarchyExpandMode = 'best'; // 'collapsed', 'expanded', 'best'
 let globalLineOptions = {};
 
-// Video & Track State
-let isVideoMode = false;
+// Video & View State
 let videoFPS = 30;
 let fpsDetected = false;
 let colorByTrack = false;
@@ -19,15 +16,6 @@ let showSegmentation = false;
 let showBbox = false;
 let showKeypoints = false;
 let showTails = false;
-let trackColors = new Map();
-
-// Filter State
-let minConfidence = 0.0;
-let nmsIoU = 1.0;
-let minRegionArea = 0;
-let usePooledScores = false;
-let trackPooledProbs = new Map();
-const processedMaskCache = new Map(); // ann.id -> { changed, mask, x0, y0, w, h, bbox }
 
 // Track selection
 let selectedAnnotation = null;
@@ -35,23 +23,12 @@ let selectedAnnotation = null;
 // Bootstrap offcanvas instance
 let detailsPanel = null;
 
-const defaultPalette = [
-  '#E41A1C', '#377EB8', '#4DAF4A', '#984EA3',
-  '#FF7F00', '#FFFF33', '#A65628', '#F781BF',
-  '#66C2A5', '#FC8D62', '#8DA0CB', '#E78AC3',
-  '#A6D854', '#FFD92F', '#E5C494',
-  '#1B9E77', '#D95F02', '#7570B3', '#E7298A',
-  '#66A61E', '#E6AB02', '#A6761D',
-  '#A6CEE3', '#1F78B4', '#B2DF8A', '#33A02C',
-  '#FB9A99', '#E31A1C', '#FDBF6F', '#CAB2D6', '#6A3D9A'
-];
-
 const lineOptions = {}; 
 
 function generateCategoryColors(categories, overrides = {}) {
   const options = {};
   categories.forEach((cat, idx) => {
-    const defaultColor = defaultPalette[idx % defaultPalette.length];
+    const defaultColor = DEFAULT_PALETTE[idx % DEFAULT_PALETTE.length];
     const override = overrides[cat.id] || {};
     const endArrows = {};
     if (cat.skeleton) {
@@ -85,87 +62,15 @@ function generateLegend(categories, lineOpts) {
   });
 }
 
-/**
- * Builds a tree structure from COCO categories and a flat parent-child map.
- * Also populates the global categoryNodeMap.
- */
-function buildHierarchyTree(categories, hierarchyMap) {
-  categoryNodeMap.clear();
-  const nodeMap = new Map();
-
-  const getNode = (name) => {
-    if (!nodeMap.has(name)) {
-      // Node structure now includes 'parent' for upward traversal
-      nodeMap.set(name, { name: name, children: [], categoryId: null, parent: null, hasParent: false });
-    }
-    return nodeMap.get(name);
-  };
-
-  // Add all COCO categories to registry
-  categories.forEach(cat => {
-    const node = getNode(cat.name);
-    node.categoryId = cat.id;
-    categoryNodeMap.set(cat.id, node);
-  });
-
-  // Process Hierarchy relationships
-  if (hierarchyMap) {
-    Object.entries(hierarchyMap).forEach(([childName, parentName]) => {
-      const childNode = getNode(childName);
-      const parentNode = getNode(parentName);
-      
-      // Avoid duplicates
-      if (!parentNode.children.includes(childNode)) {
-        parentNode.children.push(childNode);
-        childNode.parent = parentNode; // Link parent
-      }
-      
-      childNode.hasParent = true;
-    });
-  }
-
-  // Identify Roots
-  const roots = [];
-  for (const node of nodeMap.values()) {
-    if (!node.hasParent) {
-      roots.push(node);
-    }
-  }
-
-  return roots;
-}
-
 async function loadCOCO(url, hierUrl = null, overrideLineOptions = {}) {
+  let rawJson;
   try {
     const response = await fetch(url);
     if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
-    cocoData = await response.json();
+    rawJson = await response.json();
   } catch (e) {
     console.error("Failed to load JSON: " + e.message); // Modified from alert() due to environment constraint
     return;
-  }
-
-  // --- DATA SANITIZATION ---
-  if (cocoData.annotations) {
-    cocoData.annotations.forEach(ann => {
-      // Backwards compatibility: map legacy 'scores' to standard KWCOCO 'prob'
-      if (ann.scores && Array.isArray(ann.scores) && !ann.prob) {
-        ann.prob = ann.scores;
-      }
-
-      if (ann.prob && Array.isArray(ann.prob)) {
-        ann.prob = ann.prob.map(x => {
-          const n = Number(x);
-          return isNaN(n) ? 0 : n;
-        });
-      }
-      
-      // Also sanitize scalar score if present (KWCOCO / MSCOCO standard)
-      if (ann.score !== undefined) {
-        const n = Number(ann.score);
-        ann.score = isNaN(n) ? 0 : n;
-      }
-    });
   }
 
   // --- HIERARCHY LOADING ---
@@ -184,74 +89,17 @@ async function loadCOCO(url, hierUrl = null, overrideLineOptions = {}) {
       console.warn("Failed to load hierarchy:", e.message);
     }
   }
-  
-  hierarchyRoots = buildHierarchyTree(cocoData.categories, hMap);
-  console.log("Hierarchy Roots:", hierarchyRoots);
 
-  cocoData.imageMap = {};
-  cocoData.annotationsByImage = {};
-  cocoData.annotationsByTrack = {}; // NEW: Track indexing
-  trackColors.clear(); // Prevent color state leaks across file loads
-  processedMaskCache.clear();
-  
-  // Detect if this dataset relies on videos or standalone images
-  if (cocoData.videos && cocoData.videos.length > 0) {
-    isVideoMode = true;
-    console.log("Video dataset detected.");
-  } else {
-    isVideoMode = false;
-    console.log("Image sequence dataset detected.");
-  }
+  dataset.load(rawJson, hMap);
+  console.log("Hierarchy Roots:", dataset.hierarchyRoots);
+  console.log(dataset.isVideoMode ? "Video dataset detected." : "Image sequence dataset detected.");
 
-  cocoData.images.forEach(img => {
-    cocoData.imageMap[img.id] = img;
-    cocoData.annotationsByImage[img.id] = [];
-  });
-  
-  cocoData.annotations.forEach(ann => {
-    if (cocoData.annotationsByImage[ann.image_id]) {
-      cocoData.annotationsByImage[ann.image_id].push(ann);
-    }
-    // Index by track
-    if (ann.track_id !== undefined && ann.track_id !== null) {
-      const tId = String(ann.track_id);
-      if (!cocoData.annotationsByTrack[tId]) {
-        cocoData.annotationsByTrack[tId] = [];
-        
-        const colorIdx = trackColors.size % defaultPalette.length;
-        trackColors.set(tId, defaultPalette[colorIdx]);
-      }
-      cocoData.annotationsByTrack[tId].push(ann);
-    }
-  });
-
-  // --- CALCULATE TRACK POOLED SCORES ---
-  trackPooledProbs.clear();
-  for (const [tId, trackAnns] of Object.entries(cocoData.annotationsByTrack)) {
-    let sumProb = null;
-    let validCount = 0;
-    trackAnns.forEach(a => {
-      if (a.prob && a.prob.length > 0) {
-        if (!sumProb) sumProb = new Array(a.prob.length).fill(0);
-        for (let i = 0; i < a.prob.length; i++) {
-          sumProb[i] += a.prob[i];
-        }
-        validCount++;
-      }
-    });
-    if (validCount > 0) {
-      trackPooledProbs.set(tId, sumProb.map(v => v / validCount));
-    }
-  }
-
-  globalLineOptions = generateCategoryColors(cocoData.categories, overrideLineOptions);
-  generateLegend(cocoData.categories, globalLineOptions);
+  const categories = dataset.getCategories();
+  globalLineOptions = generateCategoryColors(categories, overrideLineOptions);
+  generateLegend(categories, globalLineOptions);
 
   // Detect available annotation layers and enable/check all present types
-  const hasSegmentation = cocoData.annotations.some(a => isValidSegmentation(a.segmentation));
-  const hasBbox = cocoData.annotations.some(a => Array.isArray(a.bbox) && a.bbox.length === 4);
-  const hasKeypoints = cocoData.annotations.some(a => Array.isArray(a.keypoints) && a.keypoints.length > 0);
-  const hasTracks = Object.keys(cocoData.annotationsByTrack).length > 0;
+  const { hasSegmentation, hasBbox, hasKeypoints, hasTracks } = dataset.getCapabilities();
 
   const configureLayerCheckbox = (id, available) => {
     const cb = document.getElementById(id);
@@ -265,6 +113,7 @@ async function loadCOCO(url, hierUrl = null, overrideLineOptions = {}) {
   showBbox = configureLayerCheckbox('layer-bbox', hasBbox);
   showKeypoints = configureLayerCheckbox('layer-keypoint', hasKeypoints);
   showTails = configureLayerCheckbox('layer-tracks', hasTracks);
+  dataset.setSegmentationEnabled(showSegmentation);
   updateRegionAreaControlState();
 
   const colorTrackCb = document.getElementById('colorTrackSwitch');
@@ -278,11 +127,11 @@ async function loadCOCO(url, hierUrl = null, overrideLineOptions = {}) {
 
   updateImageScale();
   
-  if (isVideoMode) {
+  if (dataset.isVideoMode) {
     setupVideo();
   } else {
     showImage(0);
-    updateTimelineUI(0, cocoData.images.length - 1);
+    updateTimelineUI(0, Math.max(0, dataset.getImageCount() - 1));
   }
 }
 
@@ -291,7 +140,7 @@ async function loadCOCO(url, hierUrl = null, overrideLineOptions = {}) {
 function setupVideo() {
   const video = document.getElementById('coco-video');
   const imgElement = document.getElementById('coco-image');
-  const videoData = cocoData.videos[0]; // Assuming single video per your spec
+  const videoData = dataset.getVideos()[0]; // Assuming single video per your spec
   
   imgElement.style.display = 'none';
   video.style.display = 'block';
@@ -363,17 +212,12 @@ function setupVideo() {
 }
 
 function syncCanvasToVideo(timeInSeconds) {
-  if (!cocoData || !cocoData.images) return;
+  if (!dataset.isLoaded()) return;
   const targetFrame = Math.round(timeInSeconds * videoFPS);
+  const idx = dataset.findImageIndexByFrame(targetFrame);
   
-  // Find closest image by frame_index (or fallback to assuming index = frame)
-  let img = cocoData.images.find(i => i.frame_index === targetFrame);
-  if (!img && targetFrame < cocoData.images.length) {
-    img = cocoData.images[targetFrame]; 
-  }
-  
-  if (img) {
-    currentIndex = cocoData.images.indexOf(img);
+  if (idx !== -1) {
+    currentIndex = idx;
     drawAnnotations(globalLineOptions);
   } else {
     // Clear canvas if no frame data exists here
@@ -383,7 +227,7 @@ function syncCanvasToVideo(timeInSeconds) {
 }
 
 window.togglePlayPause = function() {
-  if (!isVideoMode) return;
+  if (!dataset.isVideoMode) return;
   const video = document.getElementById('coco-video');
   const btn = document.getElementById('playPauseBtn');
   
@@ -400,7 +244,7 @@ window.seekTimeline = function() {
   const timeline = document.getElementById('timeline');
   const val = parseFloat(timeline.value);
   
-  if (isVideoMode) {
+  if (dataset.isVideoMode) {
     const video = document.getElementById('coco-video');
     video.currentTime = val;
     // Let requestVideoFrameCallback sync the canvas once the frame is presented
@@ -419,7 +263,7 @@ function updateTimelineUI(current, max) {
   }
   
   if (display) {
-    if (isVideoMode) {
+    if (dataset.isVideoMode) {
       const formatTime = (secs) => new Date(secs * 1000).toISOString().substring(14, 19);
       display.textContent = `${formatTime(current)} / ${formatTime(max)}`;
     } else {
@@ -451,6 +295,7 @@ window.updateAnnotationLayers = function() {
   showKeypoints = kpCb ? (kpCb.checked && !kpCb.disabled) : false;
   showTails = trackCb ? (trackCb.checked && !trackCb.disabled) : false;
 
+  dataset.setSegmentationEnabled(showSegmentation);
   updateRegionAreaControlState();
   drawAnnotations(globalLineOptions);
 }
@@ -467,10 +312,7 @@ function updateRegionAreaControlState() {
 }
 
 function applyMinRegionArea(val) {
-  const parsed = Math.max(0, Math.floor(Number(val) || 0));
-  if (parsed === minRegionArea) return;
-  minRegionArea = parsed;
-  processedMaskCache.clear();
+  if (!dataset.setMinRegionArea(val)) return;
   drawAnnotations(globalLineOptions);
 }
 
@@ -492,224 +334,6 @@ window.updateRegionAreaFromInput = function() {
   applyMinRegionArea(val);
 };
 
-/**
- * Non-destructive, cached mask post-processing (SAM remove_small_regions).
- * Completely bypassed when minRegionArea === 0 or segmentation mode is off.
- */
-function getProcessedMask(ann) {
-  if (!showSegmentation || minRegionArea <= 0 || !ann || !ann.segmentation) {
-    return null;
-  }
-  if (!Array.isArray(ann.bbox) || ann.bbox.length !== 4) {
-    return null;
-  }
-
-  if (processedMaskCache.has(ann.id)) {
-    return processedMaskCache.get(ann.id);
-  }
-
-  const seg = ann.segmentation;
-  if (Array.isArray(seg) || typeof seg !== 'object' || seg.counts === undefined) {
-    processedMaskCache.set(ann.id, null);
-    return null;
-  }
-
-  const dims = seg.size || seg.shape;
-  const order = seg.order || 'F';
-  if (!dims || dims.length < 2 || order !== 'F') {
-    processedMaskCache.set(ann.id, null);
-    return null;
-  }
-
-  const counts = typeof seg.counts === 'string'
-    ? decodeCompressedRLE(seg.counts)
-    : seg.counts;
-
-  const { mask, x0, y0, w, h } = decodeCroppedRle({ size: dims, counts }, ann.bbox);
-  const holesRes = removeSmallRegions(mask, w, h, minRegionArea, 'holes');
-  const islandsRes = removeSmallRegions(holesRes.mask, w, h, minRegionArea, 'islands');
-
-  const changed = holesRes.changed || islandsRes.changed;
-  const result = changed
-    ? {
-        changed: true,
-        mask: islandsRes.mask,
-        x0,
-        y0,
-        w,
-        h,
-        bbox: computeTightBbox(islandsRes.mask, w, h, x0, y0) || ann.bbox
-      }
-    : {
-        changed: false,
-        bbox: ann.bbox
-      };
-
-  processedMaskCache.set(ann.id, result);
-  return result;
-}
-
-/**
- * Returns the tightened bbox when mask post-processing modified the mask,
- * or the original ann.bbox otherwise.
- */
-function getEffectiveBbox(ann) {
-  if (!ann || !ann.bbox) return null;
-  const processed = getProcessedMask(ann);
-  return (processed && processed.bbox) ? processed.bbox : ann.bbox;
-}
-
-
-// ---- Helper Logic: Pipeline Filtering ----
-
-/**
- * Non-destructive interceptor to get either the local or pooled probability array.
- */
-function getEffectiveProb(ann) {
-  if (!ann) return null;
-  if (usePooledScores && ann.track_id !== undefined && ann.track_id !== null) {
-    const tId = String(ann.track_id);
-    if (trackPooledProbs.has(tId)) {
-      return trackPooledProbs.get(tId);
-    }
-  }
-  return ann.prob;
-}
-
-/**
- * Calculates IoU (Intersection over Union) between two annotations.
- * Expects ann.bbox = [x, y, w, h]
- */
-function calculateIoU(boxA, boxB) {
-  const [xA, yA, wA, hA] = boxA;
-  const [xB, yB, wB, hB] = boxB;
-
-  const interX1 = Math.max(xA, xB);
-  const interY1 = Math.max(yA, yB);
-  const interX2 = Math.min(xA + wA, xB + wB);
-  const interY2 = Math.min(yA + hA, yB + hB);
-
-  const interW = Math.max(0, interX2 - interX1);
-  const interH = Math.max(0, interY2 - interY1);
-  
-  const intersectionArea = interW * interH;
-  const areaA = wA * hA;
-  const areaB = wB * hB;
-  
-  const unionArea = areaA + areaB - intersectionArea;
-  
-  if (unionArea <= 0) return 0;
-  return intersectionArea / unionArea;
-}
-
-/**
- * Gets the Root Category ID for an annotation.
- * If flat/no hierarchy, returns the category_id itself.
- */
-function getRootId(ann) {
-  let node = categoryNodeMap.get(ann.category_id);
-  // Traverse up to the root
-  while (node && node.parent) {
-    node = node.parent;
-  }
-  return node ? node.categoryId : ann.category_id;
-}
-
-/**
- * Gets the Score used for filtering.
- * Uses Root Node score if prob array exists, otherwise uses assigned category score.
- */
-function getFilterScore(ann) {
-  const effProb = getEffectiveProb(ann);
-  // If no prob array, check for scalar score, otherwise treat as 100% confidence so it doesn't get filtered out
-  if (!effProb || effProb.length === 0) {
-    return ann.score !== undefined ? ann.score : 1.0;
-  }
-
-  const rootId = getRootId(ann);
-  
-  // Return score of the root (implicit hierarchy scope)
-  if (effProb[rootId] !== undefined) {
-    return effProb[rootId];
-  }
-  
-  // Fallback
-  return 0.0;
-}
-
-/**
- * The Filtering Pipeline.
- * Stage 1: Confidence Filter (Gatekeeper)
- * Stage 2: NMS (Strict suppression)
- */
-function getFilteredAnnotations() {
-  if (!cocoData || !cocoData.images) return [];
-  const imgData = cocoData.images[currentIndex];
-  if (!imgData) return [];
-  const rawAnns = cocoData.annotationsByImage[imgData.id] || [];
-
-  // --- STAGE 1: CONFIDENCE FILTER ---
-  let survivors = rawAnns.filter(ann => {
-    const score = getFilterScore(ann);
-    return score >= minConfidence;
-  });
-
-  // --- STAGE 2: NMS ---
-  // If IoU slider is at 1.0, we skip NMS entirely (optimization)
-  if (nmsIoU >= 1.0) {
-    return survivors;
-  }
-
-  // Pre-calculate effective scores for sorting
-  // We need to keep the original objects, so we map wrapper objects
-  let candidates = survivors.map(ann => {
-    const bbox = getEffectiveBbox(ann);
-    return {
-      ann: ann,
-      bbox: bbox,
-      score: getFilterScore(ann),
-      rootId: getRootId(ann),
-      hasBox: (bbox && bbox.length === 4)
-    };
-  });
-
-  // Sort by Score Descending
-  candidates.sort((a, b) => b.score - a.score);
-
-  const finalSet = [];
-  const suppressedIndices = new Set();
-
-  for (let i = 0; i < candidates.length; i++) {
-    if (suppressedIndices.has(i)) continue;
-
-    const current = candidates[i];
-    finalSet.push(current.ann);
-
-    // If this annotation has no box, it cannot suppress others (skip NMS logic for it)
-    if (!current.hasBox) continue;
-
-    for (let j = i + 1; j < candidates.length; j++) {
-      if (suppressedIndices.has(j)) continue;
-      
-      const other = candidates[j];
-      
-      // Keypoint-only annotations (no box) are never suppressed
-      if (!other.hasBox) continue;
-
-      // NMS Scope: Root-Specific
-      // Only suppress if they share the same Root
-      if (current.rootId !== other.rootId) continue;
-
-      const iou = calculateIoU(current.bbox, other.bbox);
-      if (iou > nmsIoU) {
-        suppressedIndices.add(j);
-      }
-    }
-  }
-
-  return finalSet;
-}
-
 window.updateFilters = function() {
   const confSlider = document.getElementById('conf-slider');
   const nmsSlider = document.getElementById('nms-slider');
@@ -717,17 +341,17 @@ window.updateFilters = function() {
   const nmsLabel = document.getElementById('nms-val');
 
   if (confSlider) {
-    minConfidence = parseFloat(confSlider.value);
-    confLabel.textContent = minConfidence.toFixed(2);
+    dataset.setMinConfidence(parseFloat(confSlider.value));
+    confLabel.textContent = dataset.minConfidence.toFixed(2);
   }
   
   if (nmsSlider) {
-    nmsIoU = parseFloat(nmsSlider.value);
-    nmsLabel.textContent = nmsIoU.toFixed(2);
+    dataset.setNmsIoU(parseFloat(nmsSlider.value));
+    nmsLabel.textContent = dataset.nmsIoU.toFixed(2);
   }
 
   // Deselect if the selected annotation was filtered out
-  const filtered = getFilteredAnnotations();
+  const filtered = dataset.getFilteredAnnotations(currentIndex);
   if (selectedAnnotation && !filtered.find(a => a.id === selectedAnnotation.id)) {
     selectedAnnotation = null;
     updateDetailsPanel(null);
@@ -738,7 +362,7 @@ window.updateFilters = function() {
 
 window.togglePooledScores = function() {
   const cb = document.getElementById('poolScoresSwitch');
-  usePooledScores = cb ? cb.checked : false;
+  dataset.setUsePooledScores(cb ? cb.checked : false);
   drawAnnotations(globalLineOptions);
   if (selectedAnnotation) {
     updateDetailsPanel(selectedAnnotation);
@@ -767,7 +391,7 @@ window.addEventListener('load', () => {
 });
 
 function handleCanvasClick(e) {
-  if (!cocoData || !cocoData.images) return;
+  if (!dataset.isLoaded()) return;
   
   const canvas = document.getElementById('annotation-canvas');
   const rect = canvas.getBoundingClientRect();
@@ -780,13 +404,13 @@ function handleCanvasClick(e) {
   console.log(`Click Event: (${clickX.toFixed(1)}, ${clickY.toFixed(1)})`);
 
   // Use the Filtered List for hit-testing
-  const visibleAnns = getFilteredAnnotations();
+  const visibleAnns = dataset.getFilteredAnnotations(currentIndex);
 
   const candidates = [];
   // Loop reverse to find top-most first
   for (let i = visibleAnns.length - 1; i >= 0; i--) {
     const ann = visibleAnns[i];
-    const bbox = getEffectiveBbox(ann);
+    const bbox = dataset.getEffectiveBbox(ann);
     if (bbox) {
       const [x, y, w, h] = bbox;
       if (clickX >= x && clickX <= x + w && clickY >= y && clickY <= y + h) {
@@ -839,8 +463,8 @@ function updateDetailsPanel(ann) {
 
   if (detailsPanel) detailsPanel.show();
 
-  const originalCategory = cocoData.categories.find(c => c.id === ann.category_id);
-  const effectiveProb = getEffectiveProb(ann);
+  const originalCategory = dataset.getCategory(ann.category_id);
+  const effectiveProb = dataset.getEffectiveProb(ann);
   
   // --- DRILL DOWN LOGIC ---
   // Start with the Root and drill down as long as Marginal Score > minConfidence
@@ -849,12 +473,12 @@ function updateDetailsPanel(ann) {
   
   if (effectiveProb && effectiveProb.length > 0) {
     // 1. Find Root Node
-    const rootId = getRootId(ann);
-    let currentNode = categoryNodeMap.get(rootId);
+    const rootId = dataset.getRootId(ann);
+    let currentNode = dataset.categoryNodeMap.get(rootId);
     let currentMarginal = effectiveProb[rootId] !== undefined ? effectiveProb[rootId] : 0;
 
     // If the root itself passes the threshold, we start tracking it
-    if (currentMarginal >= minConfidence) {
+    if (currentMarginal >= dataset.minConfidence) {
       displayCategoryName = currentNode.name;
       displayScore = currentMarginal;
 
@@ -875,7 +499,7 @@ function updateDetailsPanel(ann) {
 
         // 3. Gate Check
         // Continue ONLY if the marginal score is still above threshold
-        if (bestChild && bestChildMarginal >= minConfidence) {
+        if (bestChild && bestChildMarginal >= dataset.minConfidence) {
           currentNode = bestChild;
           currentMarginal = bestChildMarginal;
           
@@ -900,7 +524,7 @@ let html = `
   </div>
   <div class="fs-4 d-flex align-items-center">
     ${displayCategoryName}
-    ${usePooledScores && ann.track_id !== undefined && ann.track_id !== null && trackPooledProbs.has(String(ann.track_id)) ? '<span class="badge bg-primary ms-2 fs-6" title="Scores are averaged across the track">Pooled</span>' : ''}
+    ${dataset.usePooledScores && dataset.hasPooledProbs(ann.track_id) ? '<span class="badge bg-primary ms-2 fs-6" title="Scores are averaged across the track">Pooled</span>' : ''}
   </div>
   ${displayScore !== null ? `<div class="text-light">Marginal Conf: <span class="fw-bold score-highlight">${displayScore.toFixed(4)}</span></div>` : ''}
   <div class="d-flex justify-content-between mt-2">
@@ -918,7 +542,7 @@ html += `<div class="d-flex flex-column gap-2">`;
   const bestPathNodes = new Set();
   
   // 1. Identify True Path (Upward from Assigned Category)
-  let trueNode = categoryNodeMap.get(ann.category_id);
+  let trueNode = dataset.categoryNodeMap.get(ann.category_id);
   while(trueNode) {
     truePathNodes.add(trueNode);
     trueNode = trueNode.parent;
@@ -935,7 +559,7 @@ html += `<div class="d-flex flex-column gap-2">`;
       return (typeof val === 'number') ? val : -1;
     };
 
-    let currentCandidates = hierarchyRoots;
+    let currentCandidates = dataset.hierarchyRoots;
     while (currentCandidates && currentCandidates.length > 0) {
       let bestNode = null;
       let maxScore = -Infinity;
@@ -1019,8 +643,8 @@ html += `<div class="d-flex flex-column gap-2">`;
     `;
   };
 
-  if (hierarchyRoots) {
-    html += hierarchyRoots.map(root => renderNode(root)).join('');
+  if (dataset.hierarchyRoots) {
+    html += dataset.hierarchyRoots.map(root => renderNode(root)).join('');
   }
   
   html += `</div>`;
@@ -1029,7 +653,8 @@ html += `<div class="d-flex flex-column gap-2">`;
 
 window.copySelectedAnnotation = async function() {
   if (!selectedAnnotation) return;
-  const jsonStr = JSON.stringify(selectedAnnotation);
+  const rawAnn = dataset.getRawAnnotationById(selectedAnnotation.id) || selectedAnnotation;
+  const jsonStr = JSON.stringify(rawAnn);
   const btn = document.getElementById('copy-ann-btn');
 
   let copied = false;
@@ -1091,26 +716,25 @@ function drawAnnotations(lineOpts = {}) {
   if (!annotationsVisible) return;
 
   // Use the Filtered List for drawing
-  const anns = getFilteredAnnotations();
+  const anns = dataset.getFilteredAnnotations(currentIndex);
   
   anns.forEach(ann => drawAnnotation(ctx, ann, lineOpts));
 }
 
 function drawAnnotation(ctx, ann, lineOpts) {
-  const category = cocoData.categories.find(c => c.id === ann.category_id);
+  const category = dataset.getCategory(ann.category_id);
   
   // Resolve Color (Category vs Track)
   let renderColor = lineOpts[category.id]?.color || 'blue';
-  const tId = ann.track_id !== undefined && ann.track_id !== null ? String(ann.track_id) : null;
-  
-  if (colorByTrack && tId !== null && trackColors.has(tId)) {
-    renderColor = trackColors.get(tId);
+  const trackColor = colorByTrack ? dataset.getTrackColor(ann.track_id) : null;
+  if (trackColor) {
+    renderColor = trackColor;
   }
   
   // Clone options and inject our resolved color
   const catOptions = { ...lineOpts[category.id], color: renderColor };
   const isSelected = (selectedAnnotation && selectedAnnotation.id === ann.id);
-  const processedMask = getProcessedMask(ann);
+  const processedMask = dataset.getProcessedMask(ann);
   const effectiveBbox = (processedMask && processedMask.bbox) ? processedMask.bbox : ann.bbox;
 
   // --- Draw Segmentation (Back Layer) ---
@@ -1176,7 +800,7 @@ function drawAnnotation(ctx, ann, lineOpts) {
       labelText += ` [Trk:${ann.track_id}]`;
     }
     
-    const effectiveProb = getEffectiveProb(ann);
+    const effectiveProb = dataset.getEffectiveProb(ann);
     if (effectiveProb && effectiveProb[category.id] !== undefined) {
       labelText += ` (${effectiveProb[category.id].toFixed(2)})`;
     } else if (ann.score !== undefined) {
@@ -1220,47 +844,6 @@ function drawCircle(ctx, pt1, pt2, color) {
   ctx.arc(...pt2, r, 0, 2 * Math.PI);
   ctx.fillStyle = color;
   ctx.fill();
-}
-
-function isValidSegmentation(seg) {
-  if (!seg) return false;
-  if (Array.isArray(seg)) return seg.length > 0;
-  if (typeof seg === 'object') {
-    if (seg.counts !== undefined) {
-      return Array.isArray(seg.counts) ? seg.counts.length > 0 : String(seg.counts).length > 0;
-    }
-    if (Array.isArray(seg.exterior)) return seg.exterior.length > 0;
-  }
-  return false;
-}
-
-/**
- * Decodes a COCO compressed RLE string (LEB128) into an array of run lengths.
- */
-function decodeCompressedRLE(rleString) {
-  const counts = [];
-  let p = 0;
-  const len = rleString.length;
-  while (p < len) {
-    let x = 0;
-    let k = 0;
-    let more = 1;
-    while (more && p < len) {
-      const c = rleString.charCodeAt(p) - 48;
-      x |= (c & 0x1f) << (5 * k);
-      more = c & 0x20;
-      p++;
-      k++;
-      if (!more && (c & 0x10)) {
-        x |= -1 << (5 * k);
-      }
-    }
-    if (counts.length > 2) {
-      x += counts[counts.length - 2];
-    }
-    counts.push(x);
-  }
-  return counts;
 }
 
 function drawSegmentation(ctx, segmentation, color) {
@@ -1372,28 +955,7 @@ function drawCroppedMask(ctx, processed, color) {
 }
 
 function drawMotionTail(ctx, ann, color) {
-  const tId = String(ann.track_id);
-  if (!cocoData.annotationsByTrack[tId]) return;
-  
-  const trackAnns = cocoData.annotationsByTrack[tId];
-  const currentImg = cocoData.images[currentIndex];
-  if (!currentImg) return;
-  
-  const currentFrameIdx = currentImg.frame_index !== undefined ? currentImg.frame_index : currentIndex;
-  
-  // Get annotations from the last 15 frames
-  const tailAnns = trackAnns.filter(a => {
-    const img = cocoData.imageMap[a.image_id];
-    const frameIdx = img.frame_index !== undefined ? img.frame_index : cocoData.images.indexOf(img);
-    return frameIdx <= currentFrameIdx && frameIdx >= currentFrameIdx - 15;
-  }).sort((a, b) => {
-    const imgA = cocoData.imageMap[a.image_id];
-    const imgB = cocoData.imageMap[b.image_id];
-    const fA = imgA.frame_index !== undefined ? imgA.frame_index : cocoData.images.indexOf(imgA);
-    const fB = imgB.frame_index !== undefined ? imgB.frame_index : cocoData.images.indexOf(imgB);
-    return fA - fB;
-  });
-
+  const tailAnns = dataset.getTrackTail(ann.track_id, currentIndex, 15);
   if (tailAnns.length < 2) return;
 
   ctx.save();
@@ -1405,7 +967,7 @@ function drawMotionTail(ctx, ann, color) {
 
   for (let i = 0; i < tailAnns.length; i++) {
     const tAnn = tailAnns[i];
-    const bbox = getEffectiveBbox(tAnn);
+    const bbox = dataset.getEffectiveBbox(tAnn);
     if (bbox) {
       // Center of bbox
       const cx = bbox[0] + (bbox[2] / 2);
@@ -1441,24 +1003,25 @@ const pointDrawerMap = {
 };
 
 function showImage(index) {
-  if (!cocoData || !cocoData.images) return;
+  if (!dataset.isLoaded()) return;
+  const imgCount = dataset.getImageCount();
   
   if (index < 0) index = 0;
-  if (index >= cocoData.images.length) index = cocoData.images.length - 1;
+  if (index >= imgCount) index = imgCount - 1;
 
   currentIndex = index;
   
   selectedAnnotation = null;
   updateDetailsPanel(null);
 
-  const imgData = cocoData.images[index];
+  const imgData = dataset.getImageAt(index);
   const imageElement = document.getElementById('coco-image');
   const canvas = document.getElementById('annotation-canvas');
   
   imageElement.onload = () => {
     canvas.width = imageElement.naturalWidth;
     canvas.height = imageElement.naturalHeight;
-    updateTimelineUI(index, cocoData.images.length - 1);
+    updateTimelineUI(index, imgCount - 1);
     drawAnnotations(globalLineOptions);
   };
 
@@ -1466,12 +1029,12 @@ function showImage(index) {
 }
 
 window.navigate = function(delta, unit = 'step') {
-  if (!cocoData) return;
+  if (!dataset.isLoaded()) return;
   
   const stepInput = document.getElementById('nav-step-size');
   let step = parseInt(stepInput.value, 10) || 1;
   
-  if (isVideoMode) {
+  if (dataset.isVideoMode) {
     const video = document.getElementById('coco-video');
     let timeDelta = 0;
     
@@ -1558,7 +1121,7 @@ window.addEventListener('keydown', (e) => {
     case 'e': setStep(100); window.navigate(1, '10sec'); break;
     case ' ': 
       e.preventDefault(); // stop page scroll
-      if (isVideoMode) window.togglePlayPause();
+      if (dataset.isVideoMode) window.togglePlayPause();
       break;
   }
 });
