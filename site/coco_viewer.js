@@ -1,3 +1,5 @@
+import { removeSmallRegions, decodeCroppedRle, computeTightBbox } from './mask_postprocess.js';
+
 let cocoData;
 let hierarchyRoots = null; // Will hold the root nodes of the hierarchy tree
 let categoryNodeMap = new Map(); // Global lookup: categoryId -> Node
@@ -22,8 +24,10 @@ let trackColors = new Map();
 // Filter State
 let minConfidence = 0.0;
 let nmsIoU = 1.0;
+let minRegionArea = 0;
 let usePooledScores = false;
 let trackPooledProbs = new Map();
+const processedMaskCache = new Map(); // ann.id -> { changed, mask, x0, y0, w, h, bbox }
 
 // Track selection
 let selectedAnnotation = null;
@@ -188,6 +192,7 @@ async function loadCOCO(url, hierUrl = null, overrideLineOptions = {}) {
   cocoData.annotationsByImage = {};
   cocoData.annotationsByTrack = {}; // NEW: Track indexing
   trackColors.clear(); // Prevent color state leaks across file loads
+  processedMaskCache.clear();
   
   // Detect if this dataset relies on videos or standalone images
   if (cocoData.videos && cocoData.videos.length > 0) {
@@ -260,6 +265,7 @@ async function loadCOCO(url, hierUrl = null, overrideLineOptions = {}) {
   showBbox = configureLayerCheckbox('layer-bbox', hasBbox);
   showKeypoints = configureLayerCheckbox('layer-keypoint', hasKeypoints);
   showTails = configureLayerCheckbox('layer-tracks', hasTracks);
+  updateRegionAreaControlState();
 
   const colorTrackCb = document.getElementById('colorTrackSwitch');
   if (colorTrackCb) {
@@ -445,7 +451,112 @@ window.updateAnnotationLayers = function() {
   showKeypoints = kpCb ? (kpCb.checked && !kpCb.disabled) : false;
   showTails = trackCb ? (trackCb.checked && !trackCb.disabled) : false;
 
+  updateRegionAreaControlState();
   drawAnnotations(globalLineOptions);
+}
+
+function updateRegionAreaControlState() {
+  const slider = document.getElementById('region-area-slider');
+  const input = document.getElementById('region-area-input');
+  const group = document.getElementById('region-area-group');
+  const enabled = showSegmentation;
+
+  if (slider) slider.disabled = !enabled;
+  if (input) input.disabled = !enabled;
+  if (group) group.classList.toggle('opacity-50', !enabled);
+}
+
+function applyMinRegionArea(val) {
+  const parsed = Math.max(0, Math.floor(Number(val) || 0));
+  if (parsed === minRegionArea) return;
+  minRegionArea = parsed;
+  processedMaskCache.clear();
+  drawAnnotations(globalLineOptions);
+}
+
+window.updateRegionAreaFromSlider = function() {
+  const slider = document.getElementById('region-area-slider');
+  const input = document.getElementById('region-area-input');
+  if (!slider) return;
+  const val = parseInt(slider.value, 10) || 0;
+  if (input) input.value = val;
+  applyMinRegionArea(val);
+};
+
+window.updateRegionAreaFromInput = function() {
+  const slider = document.getElementById('region-area-slider');
+  const input = document.getElementById('region-area-input');
+  if (!input) return;
+  const val = Math.max(0, parseInt(input.value, 10) || 0);
+  if (slider) slider.value = Math.min(val, parseInt(slider.max, 10));
+  applyMinRegionArea(val);
+};
+
+/**
+ * Non-destructive, cached mask post-processing (SAM remove_small_regions).
+ * Completely bypassed when minRegionArea === 0 or segmentation mode is off.
+ */
+function getProcessedMask(ann) {
+  if (!showSegmentation || minRegionArea <= 0 || !ann || !ann.segmentation) {
+    return null;
+  }
+  if (!Array.isArray(ann.bbox) || ann.bbox.length !== 4) {
+    return null;
+  }
+
+  if (processedMaskCache.has(ann.id)) {
+    return processedMaskCache.get(ann.id);
+  }
+
+  const seg = ann.segmentation;
+  if (Array.isArray(seg) || typeof seg !== 'object' || seg.counts === undefined) {
+    processedMaskCache.set(ann.id, null);
+    return null;
+  }
+
+  const dims = seg.size || seg.shape;
+  const order = seg.order || 'F';
+  if (!dims || dims.length < 2 || order !== 'F') {
+    processedMaskCache.set(ann.id, null);
+    return null;
+  }
+
+  const counts = typeof seg.counts === 'string'
+    ? decodeCompressedRLE(seg.counts)
+    : seg.counts;
+
+  const { mask, x0, y0, w, h } = decodeCroppedRle({ size: dims, counts }, ann.bbox);
+  const holesRes = removeSmallRegions(mask, w, h, minRegionArea, 'holes');
+  const islandsRes = removeSmallRegions(holesRes.mask, w, h, minRegionArea, 'islands');
+
+  const changed = holesRes.changed || islandsRes.changed;
+  const result = changed
+    ? {
+        changed: true,
+        mask: islandsRes.mask,
+        x0,
+        y0,
+        w,
+        h,
+        bbox: computeTightBbox(islandsRes.mask, w, h, x0, y0) || ann.bbox
+      }
+    : {
+        changed: false,
+        bbox: ann.bbox
+      };
+
+  processedMaskCache.set(ann.id, result);
+  return result;
+}
+
+/**
+ * Returns the tightened bbox when mask post-processing modified the mask,
+ * or the original ann.bbox otherwise.
+ */
+function getEffectiveBbox(ann) {
+  if (!ann || !ann.bbox) return null;
+  const processed = getProcessedMask(ann);
+  return (processed && processed.bbox) ? processed.bbox : ann.bbox;
 }
 
 
@@ -551,12 +662,16 @@ function getFilteredAnnotations() {
 
   // Pre-calculate effective scores for sorting
   // We need to keep the original objects, so we map wrapper objects
-  let candidates = survivors.map(ann => ({
-    ann: ann,
-    score: getFilterScore(ann),
-    rootId: getRootId(ann),
-    hasBox: (ann.bbox && ann.bbox.length === 4)
-  }));
+  let candidates = survivors.map(ann => {
+    const bbox = getEffectiveBbox(ann);
+    return {
+      ann: ann,
+      bbox: bbox,
+      score: getFilterScore(ann),
+      rootId: getRootId(ann),
+      hasBox: (bbox && bbox.length === 4)
+    };
+  });
 
   // Sort by Score Descending
   candidates.sort((a, b) => b.score - a.score);
@@ -585,7 +700,7 @@ function getFilteredAnnotations() {
       // Only suppress if they share the same Root
       if (current.rootId !== other.rootId) continue;
 
-      const iou = calculateIoU(current.ann.bbox, other.ann.bbox);
+      const iou = calculateIoU(current.bbox, other.bbox);
       if (iou > nmsIoU) {
         suppressedIndices.add(j);
       }
@@ -671,8 +786,9 @@ function handleCanvasClick(e) {
   // Loop reverse to find top-most first
   for (let i = visibleAnns.length - 1; i >= 0; i--) {
     const ann = visibleAnns[i];
-    if (ann.bbox) {
-      const [x, y, w, h] = ann.bbox;
+    const bbox = getEffectiveBbox(ann);
+    if (bbox) {
+      const [x, y, w, h] = bbox;
       if (clickX >= x && clickX <= x + w && clickY >= y && clickY <= y + h) {
         candidates.push(ann);
       }
@@ -994,20 +1110,26 @@ function drawAnnotation(ctx, ann, lineOpts) {
   // Clone options and inject our resolved color
   const catOptions = { ...lineOpts[category.id], color: renderColor };
   const isSelected = (selectedAnnotation && selectedAnnotation.id === ann.id);
+  const processedMask = getProcessedMask(ann);
+  const effectiveBbox = (processedMask && processedMask.bbox) ? processedMask.bbox : ann.bbox;
 
   // --- Draw Segmentation (Back Layer) ---
   if (showSegmentation && ann.segmentation) {
-    drawSegmentation(ctx, ann.segmentation, renderColor);
+    if (processedMask && processedMask.changed) {
+      drawCroppedMask(ctx, processedMask, renderColor);
+    } else {
+      drawSegmentation(ctx, ann.segmentation, renderColor);
+    }
   }
 
   // --- Draw Motion Tails ---
-  if (showTails && ann.track_id !== undefined && ann.bbox) {
+  if (showTails && ann.track_id !== undefined && effectiveBbox) {
     drawMotionTail(ctx, ann, renderColor);
   }
 
   if (isSelected) {
-    if (ann.bbox) {
-      const [x, y, w, h] = ann.bbox;
+    if (effectiveBbox) {
+      const [x, y, w, h] = effectiveBbox;
       ctx.save();
       ctx.strokeStyle = 'white';
       const baseLW = Math.max(3, ctx.canvas.width / 500);
@@ -1017,8 +1139,8 @@ function drawAnnotation(ctx, ann, lineOpts) {
     }
   }
 
-  if (showBbox && ann.bbox) {
-    const [x, y, w, h] = ann.bbox;
+  if (showBbox && effectiveBbox) {
+    const [x, y, w, h] = effectiveBbox;
     ctx.strokeStyle = catOptions.color;
     const baseLW = Math.max(3, ctx.canvas.width / 500); 
     ctx.lineWidth = baseLW; 
@@ -1046,8 +1168,8 @@ function drawAnnotation(ctx, ann, lineOpts) {
     }
   }
 
-  if (labelsVisible && ann.bbox) {
-    const [x, y, w, h] = ann.bbox;
+  if (labelsVisible && effectiveBbox) {
+    const [x, y, w, h] = effectiveBbox;
     let labelText = category.name;
     
     if (ann.track_id !== undefined) {
@@ -1224,6 +1346,31 @@ function drawSegmentation(ctx, segmentation, color) {
   ctx.restore();
 }
 
+function drawCroppedMask(ctx, processed, color) {
+  const { mask, x0, y0, w, h } = processed;
+  ctx.save();
+  ctx.fillStyle = color;
+  ctx.globalAlpha = 0.28;
+  ctx.beginPath();
+
+  for (let y = 0; y < h; y++) {
+    const rowOff = y * w;
+    let x = 0;
+    while (x < w) {
+      if (mask[rowOff + x]) {
+        const startX = x;
+        while (x < w && mask[rowOff + x]) x++;
+        ctx.rect(x0 + startX, y0 + y, x - startX, 1);
+      } else {
+        x++;
+      }
+    }
+  }
+
+  ctx.fill();
+  ctx.restore();
+}
+
 function drawMotionTail(ctx, ann, color) {
   const tId = String(ann.track_id);
   if (!cocoData.annotationsByTrack[tId]) return;
@@ -1258,10 +1405,11 @@ function drawMotionTail(ctx, ann, color) {
 
   for (let i = 0; i < tailAnns.length; i++) {
     const tAnn = tailAnns[i];
-    if (tAnn.bbox) {
+    const bbox = getEffectiveBbox(tAnn);
+    if (bbox) {
       // Center of bbox
-      const cx = tAnn.bbox[0] + (tAnn.bbox[2] / 2);
-      const cy = tAnn.bbox[1] + (tAnn.bbox[3] / 2);
+      const cx = bbox[0] + (bbox[2] / 2);
+      const cy = bbox[1] + (bbox[3] / 2);
       if (i === 0) {
         ctx.moveTo(cx, cy);
       } else {
