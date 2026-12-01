@@ -65,26 +65,26 @@
         </div>
 
         <div class="mb-3">
-          <div class="d-flex justify-content-between">
-            <label for="conf-slider" class="form-label small">Min Confidence</label>
-            <span id="conf-val" class="small font-monospace text-info">0.00</span>
+          <div class="d-flex justify-content-between align-items-center mb-1">
+            <label for="conf-slider" class="form-label small mb-0">Min Confidence</label>
+            <input type="number" id="conf-input" class="form-control form-control-sm bg-dark text-light border-secondary font-monospace text-info text-end" style="width: 75px;" min="0" max="1" step="any" value="0" oninput="updateConfidenceFromInput()" onchange="commitConfidenceInput()">
           </div>
-          <input type="range" class="form-range" id="conf-slider" min="0" max="1" step="0.01" value="0.00" oninput="updateFilters()">
+          <input type="range" class="form-range" id="conf-slider" min="0" max="1" step="0.01" value="0" oninput="updateConfidenceFromSlider()">
         </div>
 
         <div class="mb-3">
-          <div class="d-flex justify-content-between">
-            <label for="nms-slider" class="form-label small">NMS Threshold (IoU)</label>
-            <span id="nms-val" class="small font-monospace text-info">1.00</span>
+          <div class="d-flex justify-content-between align-items-center mb-1">
+            <label for="nms-slider" class="form-label small mb-0">NMS Threshold (IoU)</label>
+            <input type="number" id="nms-input" class="form-control form-control-sm bg-dark text-light border-secondary font-monospace text-info text-end" style="width: 75px;" min="0" max="1" step="any" value="1" oninput="updateNmsFromInput()" onchange="commitNmsInput()">
           </div>
-          <input type="range" class="form-range" id="nms-slider" min="0" max="1" step="0.01" value="1.00" oninput="updateFilters()">
+          <input type="range" class="form-range" id="nms-slider" min="0" max="1" step="0.01" value="1" oninput="updateNmsFromSlider()">
           <div class="form-text text-secondary small fst-italic" style="font-size: 0.75rem;">1.00 = No NMS. Lower = Stricter.</div>
         </div>
 
         <div class="mb-3 opacity-50" id="region-area-group">
           <div class="d-flex justify-content-between align-items-center mb-1">
             <label for="region-area-slider" class="form-label small mb-0">Min Region Area (px)</label>
-            <input type="number" id="region-area-input" class="form-control form-control-sm bg-dark text-light border-secondary font-monospace text-info text-end" style="width: 75px;" min="0" step="1" value="0" disabled oninput="updateRegionAreaFromInput()">
+            <input type="number" id="region-area-input" class="form-control form-control-sm bg-dark text-light border-secondary font-monospace text-info text-end" style="width: 75px;" min="0" step="any" value="0" disabled oninput="updateRegionAreaFromInput()" onchange="commitRegionAreaInput()">
           </div>
           <input type="range" class="form-range" id="region-area-slider" min="0" max="1000" step="1" value="0" disabled oninput="updateRegionAreaFromSlider()">
           <div class="form-text text-secondary small fst-italic" style="font-size: 0.75rem;">0 = Off. Removes small islands &amp; fills holes.</div>
@@ -113,7 +113,7 @@
           <div class="mb-2">
             <div class="d-flex justify-content-between align-items-center mb-1">
               <label for="tp-borderMargin-slider" class="form-label small mb-0">Border Margin (px)</label>
-              <input type="number" id="tp-borderMargin-input" class="form-control form-control-sm bg-dark text-light border-secondary font-monospace text-info text-end" style="width: 72px;" min="0" step="5" value="30" onchange="commitTrackParamFromInput('borderMargin')">
+              <input type="number" id="tp-borderMargin-input" class="form-control form-control-sm bg-dark text-light border-secondary font-monospace text-info text-end" style="width: 72px;" min="0" step="any" value="30" onchange="commitTrackParamFromInput('borderMargin')">
             </div>
             <input type="range" class="form-range" id="tp-borderMargin-slider" min="0" max="150" step="5" value="30" oninput="syncTrackParamInput('borderMargin')" onchange="commitTrackParamFromSlider('borderMargin')">
           </div>
@@ -121,7 +121,7 @@
           <div class="mb-2">
             <div class="d-flex justify-content-between align-items-center mb-1">
               <label for="tp-borderExitMinOutwardSpeed-slider" class="form-label small mb-0">Border Exit Speed (px/f)</label>
-              <input type="number" id="tp-borderExitMinOutwardSpeed-input" class="form-control form-control-sm bg-dark text-light border-secondary font-monospace text-info text-end" style="width: 72px;" min="0" step="0.5" value="1" onchange="commitTrackParamFromInput('borderExitMinOutwardSpeed')">
+              <input type="number" id="tp-borderExitMinOutwardSpeed-input" class="form-control form-control-sm bg-dark text-light border-secondary font-monospace text-info text-end" style="width: 72px;" min="0" step="any" value="1" onchange="commitTrackParamFromInput('borderExitMinOutwardSpeed')">
             </div>
             <input type="range" class="form-range" id="tp-borderExitMinOutwardSpeed-slider" min="0" max="20" step="0.5" value="1" oninput="syncTrackParamInput('borderExitMinOutwardSpeed')" onchange="commitTrackParamFromSlider('borderExitMinOutwardSpeed')">
           </div>
@@ -129,7 +129,7 @@
           <div class="mb-2">
             <div class="d-flex justify-content-between align-items-center mb-1">
               <label for="tp-borderVelocityWindow-slider" class="form-label small mb-0">Border Vel. Window (f)</label>
-              <input type="number" id="tp-borderVelocityWindow-input" class="form-control form-control-sm bg-dark text-light border-secondary font-monospace text-info text-end" style="width: 72px;" min="2" step="1" value="5" onchange="commitTrackParamFromInput('borderVelocityWindow')">
+              <input type="number" id="tp-borderVelocityWindow-input" class="form-control form-control-sm bg-dark text-light border-secondary font-monospace text-info text-end" style="width: 72px;" min="2" step="any" value="5" onchange="commitTrackParamFromInput('borderVelocityWindow')">
             </div>
             <input type="range" class="form-range" id="tp-borderVelocityWindow-slider" min="2" max="20" step="1" value="5" oninput="syncTrackParamInput('borderVelocityWindow')" onchange="commitTrackParamFromSlider('borderVelocityWindow')">
           </div>
@@ -137,7 +137,7 @@
           <div class="mb-3">
             <div class="d-flex justify-content-between align-items-center mb-1">
               <label for="tp-minTrackletLength-slider" class="form-label small mb-0">Min Track Length (f)</label>
-              <input type="number" id="tp-minTrackletLength-input" class="form-control form-control-sm bg-dark text-light border-secondary font-monospace text-info text-end" style="width: 72px;" min="1" step="1" value="3" onchange="commitTrackParamFromInput('minTrackletLength')">
+              <input type="number" id="tp-minTrackletLength-input" class="form-control form-control-sm bg-dark text-light border-secondary font-monospace text-info text-end" style="width: 72px;" min="1" step="any" value="3" onchange="commitTrackParamFromInput('minTrackletLength')">
             </div>
             <input type="range" class="form-range" id="tp-minTrackletLength-slider" min="1" max="30" step="1" value="3" oninput="syncTrackParamInput('minTrackletLength')" onchange="commitTrackParamFromSlider('minTrackletLength')">
           </div>
@@ -154,15 +154,15 @@
             <div class="mb-2">
               <div class="d-flex justify-content-between align-items-center mb-1">
                 <label for="tp-maxRelVelocity-slider" class="form-label small mb-0">Max Rel. Velocity (diag/f)</label>
-                <input type="number" id="tp-maxRelVelocity-input" class="form-control form-control-sm bg-dark text-light border-secondary font-monospace text-info text-end" style="width: 72px;" min="0.1" step="0.1" value="2" onchange="commitTrackParamFromInput('maxRelVelocity')">
+                <input type="number" id="tp-maxRelVelocity-input" class="form-control form-control-sm bg-dark text-light border-secondary font-monospace text-info text-end" style="width: 72px;" min="0" step="any" value="2" onchange="commitTrackParamFromInput('maxRelVelocity')">
               </div>
-              <input type="range" class="form-range" id="tp-maxRelVelocity-slider" min="0.2" max="10" step="0.1" value="2" oninput="syncTrackParamInput('maxRelVelocity')" onchange="commitTrackParamFromSlider('maxRelVelocity')">
+              <input type="range" class="form-range" id="tp-maxRelVelocity-slider" min="0" max="10" step="0.05" value="2" oninput="syncTrackParamInput('maxRelVelocity')" onchange="commitTrackParamFromSlider('maxRelVelocity')">
             </div>
 
             <div class="mb-2">
               <div class="d-flex justify-content-between align-items-center mb-1">
                 <label for="tp-minVelocityFloorPx-slider" class="form-label small mb-0">Min Velocity Floor (px/f)</label>
-                <input type="number" id="tp-minVelocityFloorPx-input" class="form-control form-control-sm bg-dark text-light border-secondary font-monospace text-info text-end" style="width: 72px;" min="0" step="1" value="25" onchange="commitTrackParamFromInput('minVelocityFloorPx')">
+                <input type="number" id="tp-minVelocityFloorPx-input" class="form-control form-control-sm bg-dark text-light border-secondary font-monospace text-info text-end" style="width: 72px;" min="0" step="any" value="25" onchange="commitTrackParamFromInput('minVelocityFloorPx')">
               </div>
               <input type="range" class="form-range" id="tp-minVelocityFloorPx-slider" min="0" max="150" step="1" value="25" oninput="syncTrackParamInput('minVelocityFloorPx')" onchange="commitTrackParamFromSlider('minVelocityFloorPx')">
             </div>
@@ -170,15 +170,15 @@
             <div class="mb-2">
               <div class="d-flex justify-content-between align-items-center mb-1">
                 <label for="tp-maxAreaRatio-slider" class="form-label small mb-0">Max Area Ratio</label>
-                <input type="number" id="tp-maxAreaRatio-input" class="form-control form-control-sm bg-dark text-light border-secondary font-monospace text-info text-end" style="width: 72px;" min="1.1" step="0.1" value="3.5" onchange="commitTrackParamFromInput('maxAreaRatio')">
+                <input type="number" id="tp-maxAreaRatio-input" class="form-control form-control-sm bg-dark text-light border-secondary font-monospace text-info text-end" style="width: 72px;" min="1" step="any" value="3.5" onchange="commitTrackParamFromInput('maxAreaRatio')">
               </div>
-              <input type="range" class="form-range" id="tp-maxAreaRatio-slider" min="1.2" max="10" step="0.1" value="3.5" oninput="syncTrackParamInput('maxAreaRatio')" onchange="commitTrackParamFromSlider('maxAreaRatio')">
+              <input type="range" class="form-range" id="tp-maxAreaRatio-slider" min="1" max="10" step="0.1" value="3.5" oninput="syncTrackParamInput('maxAreaRatio')" onchange="commitTrackParamFromSlider('maxAreaRatio')">
             </div>
 
             <div class="mb-0">
               <div class="d-flex justify-content-between align-items-center mb-1">
                 <label for="tp-maxGapFrames-slider" class="form-label small mb-0">Max Internal Gap (f)</label>
-                <input type="number" id="tp-maxGapFrames-input" class="form-control form-control-sm bg-dark text-light border-secondary font-monospace text-info text-end" style="width: 72px;" min="1" step="1" value="30" onchange="commitTrackParamFromInput('maxGapFrames')">
+                <input type="number" id="tp-maxGapFrames-input" class="form-control form-control-sm bg-dark text-light border-secondary font-monospace text-info text-end" style="width: 72px;" min="1" step="any" value="30" onchange="commitTrackParamFromInput('maxGapFrames')">
               </div>
               <input type="range" class="form-range" id="tp-maxGapFrames-slider" min="1" max="150" step="1" value="30" oninput="syncTrackParamInput('maxGapFrames')" onchange="commitTrackParamFromSlider('maxGapFrames')">
             </div>
@@ -196,15 +196,15 @@
             <div class="mb-2">
               <div class="d-flex justify-content-between align-items-center mb-1">
                 <label for="tp-relinkMaxRelVelocity-slider" class="form-label small mb-0">Max Rel. Velocity (diag/f)</label>
-                <input type="number" id="tp-relinkMaxRelVelocity-input" class="form-control form-control-sm bg-dark text-light border-secondary font-monospace text-info text-end" style="width: 72px;" min="0.1" step="0.1" value="1.5" onchange="commitTrackParamFromInput('relinkMaxRelVelocity')">
+                <input type="number" id="tp-relinkMaxRelVelocity-input" class="form-control form-control-sm bg-dark text-light border-secondary font-monospace text-info text-end" style="width: 72px;" min="0" step="any" value="1.5" onchange="commitTrackParamFromInput('relinkMaxRelVelocity')">
               </div>
-              <input type="range" class="form-range" id="tp-relinkMaxRelVelocity-slider" min="0.2" max="10" step="0.1" value="1.5" oninput="syncTrackParamInput('relinkMaxRelVelocity')" onchange="commitTrackParamFromSlider('relinkMaxRelVelocity')">
+              <input type="range" class="form-range" id="tp-relinkMaxRelVelocity-slider" min="0" max="10" step="0.05" value="1.5" oninput="syncTrackParamInput('relinkMaxRelVelocity')" onchange="commitTrackParamFromSlider('relinkMaxRelVelocity')">
             </div>
 
             <div class="mb-2">
               <div class="d-flex justify-content-between align-items-center mb-1">
                 <label for="tp-relinkMinVelocityFloorPx-slider" class="form-label small mb-0">Min Velocity Floor (px/f)</label>
-                <input type="number" id="tp-relinkMinVelocityFloorPx-input" class="form-control form-control-sm bg-dark text-light border-secondary font-monospace text-info text-end" style="width: 72px;" min="0" step="1" value="25" onchange="commitTrackParamFromInput('relinkMinVelocityFloorPx')">
+                <input type="number" id="tp-relinkMinVelocityFloorPx-input" class="form-control form-control-sm bg-dark text-light border-secondary font-monospace text-info text-end" style="width: 72px;" min="0" step="any" value="25" onchange="commitTrackParamFromInput('relinkMinVelocityFloorPx')">
               </div>
               <input type="range" class="form-range" id="tp-relinkMinVelocityFloorPx-slider" min="0" max="150" step="1" value="25" oninput="syncTrackParamInput('relinkMinVelocityFloorPx')" onchange="commitTrackParamFromSlider('relinkMinVelocityFloorPx')">
             </div>
@@ -212,15 +212,15 @@
             <div class="mb-2">
               <div class="d-flex justify-content-between align-items-center mb-1">
                 <label for="tp-relinkMaxAreaRatio-slider" class="form-label small mb-0">Max Area Ratio</label>
-                <input type="number" id="tp-relinkMaxAreaRatio-input" class="form-control form-control-sm bg-dark text-light border-secondary font-monospace text-info text-end" style="width: 72px;" min="1.1" step="0.1" value="2.5" onchange="commitTrackParamFromInput('relinkMaxAreaRatio')">
+                <input type="number" id="tp-relinkMaxAreaRatio-input" class="form-control form-control-sm bg-dark text-light border-secondary font-monospace text-info text-end" style="width: 72px;" min="1" step="any" value="2.5" onchange="commitTrackParamFromInput('relinkMaxAreaRatio')">
               </div>
-              <input type="range" class="form-range" id="tp-relinkMaxAreaRatio-slider" min="1.2" max="10" step="0.1" value="2.5" oninput="syncTrackParamInput('relinkMaxAreaRatio')" onchange="commitTrackParamFromSlider('relinkMaxAreaRatio')">
+              <input type="range" class="form-range" id="tp-relinkMaxAreaRatio-slider" min="1" max="10" step="0.1" value="2.5" oninput="syncTrackParamInput('relinkMaxAreaRatio')" onchange="commitTrackParamFromSlider('relinkMaxAreaRatio')">
             </div>
 
             <div class="mb-2">
               <div class="d-flex justify-content-between align-items-center mb-1">
                 <label for="tp-relinkMaxGap-slider" class="form-label small mb-0">Max Re-link Gap (f)</label>
-                <input type="number" id="tp-relinkMaxGap-input" class="form-control form-control-sm bg-dark text-light border-secondary font-monospace text-info text-end" style="width: 72px;" min="1" step="1" value="25" onchange="commitTrackParamFromInput('relinkMaxGap')">
+                <input type="number" id="tp-relinkMaxGap-input" class="form-control form-control-sm bg-dark text-light border-secondary font-monospace text-info text-end" style="width: 72px;" min="1" step="any" value="25" onchange="commitTrackParamFromInput('relinkMaxGap')">
               </div>
               <input type="range" class="form-range" id="tp-relinkMaxGap-slider" min="1" max="120" step="1" value="25" oninput="syncTrackParamInput('relinkMaxGap')" onchange="commitTrackParamFromSlider('relinkMaxGap')">
             </div>
@@ -228,15 +228,15 @@
             <div class="mb-2">
               <div class="d-flex justify-content-between align-items-center mb-1">
                 <label for="tp-relinkMaxCost-slider" class="form-label small mb-0">Max Re-link Cost</label>
-                <input type="number" id="tp-relinkMaxCost-input" class="form-control form-control-sm bg-dark text-light border-secondary font-monospace text-info text-end" style="width: 72px;" min="0.1" step="0.1" value="2.5" onchange="commitTrackParamFromInput('relinkMaxCost')">
+                <input type="number" id="tp-relinkMaxCost-input" class="form-control form-control-sm bg-dark text-light border-secondary font-monospace text-info text-end" style="width: 72px;" min="0" step="any" value="2.5" onchange="commitTrackParamFromInput('relinkMaxCost')">
               </div>
-              <input type="range" class="form-range" id="tp-relinkMaxCost-slider" min="0.2" max="10" step="0.1" value="2.5" oninput="syncTrackParamInput('relinkMaxCost')" onchange="commitTrackParamFromSlider('relinkMaxCost')">
+              <input type="range" class="form-range" id="tp-relinkMaxCost-slider" min="0" max="10" step="0.1" value="2.5" oninput="syncTrackParamInput('relinkMaxCost')" onchange="commitTrackParamFromSlider('relinkMaxCost')">
             </div>
 
             <div class="mb-2">
               <div class="d-flex justify-content-between align-items-center mb-1">
                 <label for="tp-relinkTimeWeight-slider" class="form-label small mb-0">Time Gap Weight</label>
-                <input type="number" id="tp-relinkTimeWeight-input" class="form-control form-control-sm bg-dark text-light border-secondary font-monospace text-info text-end" style="width: 72px;" min="0" step="0.01" value="0.05" onchange="commitTrackParamFromInput('relinkTimeWeight')">
+                <input type="number" id="tp-relinkTimeWeight-input" class="form-control form-control-sm bg-dark text-light border-secondary font-monospace text-info text-end" style="width: 72px;" min="0" step="any" value="0.05" onchange="commitTrackParamFromInput('relinkTimeWeight')">
               </div>
               <input type="range" class="form-range" id="tp-relinkTimeWeight-slider" min="0" max="0.5" step="0.01" value="0.05" oninput="syncTrackParamInput('relinkTimeWeight')" onchange="commitTrackParamFromSlider('relinkTimeWeight')">
             </div>
@@ -244,7 +244,7 @@
             <div class="mb-2">
               <div class="d-flex justify-content-between align-items-center mb-1">
                 <label for="tp-relinkAreaWeight-slider" class="form-label small mb-0">Area Weight</label>
-                <input type="number" id="tp-relinkAreaWeight-input" class="form-control form-control-sm bg-dark text-light border-secondary font-monospace text-info text-end" style="width: 72px;" min="0" step="0.1" value="1" onchange="commitTrackParamFromInput('relinkAreaWeight')">
+                <input type="number" id="tp-relinkAreaWeight-input" class="form-control form-control-sm bg-dark text-light border-secondary font-monospace text-info text-end" style="width: 72px;" min="0" step="any" value="1" onchange="commitTrackParamFromInput('relinkAreaWeight')">
               </div>
               <input type="range" class="form-range" id="tp-relinkAreaWeight-slider" min="0" max="5" step="0.1" value="1" oninput="syncTrackParamInput('relinkAreaWeight')" onchange="commitTrackParamFromSlider('relinkAreaWeight')">
             </div>

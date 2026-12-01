@@ -30,6 +30,12 @@ const TRACK_BOOLEAN_KEYS = [
   'relinkCategoryStrict',
   'relinkAllowBorderReentry'
 ];
+const TRACK_INTEGER_KEYS = new Set([
+  'borderVelocityWindow',
+  'minTrackletLength',
+  'maxGapFrames',
+  'relinkMaxGap'
+]);
 
 let currentIndex = 0;
 let annotationsVisible = true;
@@ -364,36 +370,109 @@ window.updateRegionAreaFromInput = function() {
   const slider = document.getElementById('region-area-slider');
   const input = document.getElementById('region-area-input');
   if (!input) return;
-  const val = Math.max(0, parseInt(input.value, 10) || 0);
-  if (slider) slider.value = Math.min(val, parseInt(slider.max, 10));
+  const raw = parseFloat(input.value);
+  if (isNaN(raw)) return;
+  const val = Math.max(0, Math.round(raw));
+  if (slider) {
+    const sMin = parseFloat(slider.min);
+    const sMax = parseFloat(slider.max);
+    slider.value = Math.min(Math.max(val, sMin), sMax);
+  }
   applyMinRegionArea(val);
 };
 
-window.updateFilters = function() {
-  const confSlider = document.getElementById('conf-slider');
-  const nmsSlider = document.getElementById('nms-slider');
-  const confLabel = document.getElementById('conf-val');
-  const nmsLabel = document.getElementById('nms-val');
-
-  if (confSlider) {
-    dataset.setMinConfidence(parseFloat(confSlider.value));
-    confLabel.textContent = dataset.minConfidence.toFixed(2);
+window.commitRegionAreaInput = function() {
+  const slider = document.getElementById('region-area-slider');
+  const input = document.getElementById('region-area-input');
+  if (!input) return;
+  const raw = parseFloat(input.value);
+  const val = isNaN(raw) ? dataset.minRegionArea : Math.max(0, Math.round(raw));
+  input.value = val;
+  if (slider) {
+    const sMin = parseFloat(slider.min);
+    const sMax = parseFloat(slider.max);
+    slider.value = Math.min(Math.max(val, sMin), sMax);
   }
-  
-  if (nmsSlider) {
-    dataset.setNmsIoU(parseFloat(nmsSlider.value));
-    nmsLabel.textContent = dataset.nmsIoU.toFixed(2);
-  }
+  applyMinRegionArea(val);
+};
 
+function applyFilterRedraw() {
   // Deselect if the selected annotation was filtered out
   const filtered = dataset.getFilteredAnnotations(currentIndex);
   if (selectedAnnotation && !filtered.find(a => a.id === selectedAnnotation.id)) {
     selectedAnnotation = null;
     updateDetailsPanel(null);
   }
-
   drawAnnotations(globalLineOptions);
 }
+
+window.updateConfidenceFromSlider = function() {
+  const slider = document.getElementById('conf-slider');
+  const input = document.getElementById('conf-input');
+  if (!slider) return;
+  const val = parseFloat(slider.value);
+  if (input) input.value = val;
+  dataset.setMinConfidence(val);
+  applyFilterRedraw();
+};
+
+window.updateConfidenceFromInput = function() {
+  const slider = document.getElementById('conf-slider');
+  const input = document.getElementById('conf-input');
+  if (!input) return;
+  const raw = parseFloat(input.value);
+  if (isNaN(raw)) return;
+  const val = Math.min(1, Math.max(0, raw));
+  if (slider) slider.value = val;
+  dataset.setMinConfidence(val);
+  applyFilterRedraw();
+};
+
+window.commitConfidenceInput = function() {
+  const slider = document.getElementById('conf-slider');
+  const input = document.getElementById('conf-input');
+  if (!input) return;
+  const raw = parseFloat(input.value);
+  const val = isNaN(raw) ? dataset.minConfidence : Math.min(1, Math.max(0, raw));
+  input.value = val;
+  if (slider) slider.value = val;
+  dataset.setMinConfidence(val);
+  applyFilterRedraw();
+};
+
+window.updateNmsFromSlider = function() {
+  const slider = document.getElementById('nms-slider');
+  const input = document.getElementById('nms-input');
+  if (!slider) return;
+  const val = parseFloat(slider.value);
+  if (input) input.value = val;
+  dataset.setNmsIoU(val);
+  applyFilterRedraw();
+};
+
+window.updateNmsFromInput = function() {
+  const slider = document.getElementById('nms-slider');
+  const input = document.getElementById('nms-input');
+  if (!input) return;
+  const raw = parseFloat(input.value);
+  if (isNaN(raw)) return;
+  const val = Math.min(1, Math.max(0, raw));
+  if (slider) slider.value = val;
+  dataset.setNmsIoU(val);
+  applyFilterRedraw();
+};
+
+window.commitNmsInput = function() {
+  const slider = document.getElementById('nms-slider');
+  const input = document.getElementById('nms-input');
+  if (!input) return;
+  const raw = parseFloat(input.value);
+  const val = isNaN(raw) ? dataset.nmsIoU : Math.min(1, Math.max(0, raw));
+  input.value = val;
+  if (slider) slider.value = val;
+  dataset.setNmsIoU(val);
+  applyFilterRedraw();
+};
 
 window.togglePooledScores = function() {
   const cb = document.getElementById('poolScoresSwitch');
@@ -551,15 +630,18 @@ window.commitTrackParamFromInput = function(key) {
   if (!input) return;
 
   const minVal = input.min !== '' ? parseFloat(input.min) : -Infinity;
+  const maxVal = input.max !== '' ? parseFloat(input.max) : Infinity;
   let val = parseFloat(input.value);
   if (isNaN(val)) {
     syncTrackPostProcessControls(trackParams);
     return;
   }
-  if (val < minVal) {
-    val = minVal;
-    input.value = val;
+  if (TRACK_INTEGER_KEYS.has(key)) {
+    val = Math.round(val);
   }
+  if (val < minVal) val = minVal;
+  if (val > maxVal) val = maxVal;
+  input.value = val;
 
   if (slider) {
     const sMin = parseFloat(slider.min);
