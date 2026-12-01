@@ -91,6 +91,120 @@
         </div>
       </div>
 
+      <!-- Track Post-Processing Section -->
+      <div class="mb-4 opacity-50" id="track-pp-section">
+        <label class="form-label text-secondary fw-bold text-uppercase small">Track Post-Processing</label>
+
+        <div class="form-check form-switch mb-2">
+          <input class="form-check-input" type="checkbox" role="switch" id="trackPostProcessSwitch" disabled onchange="toggleTrackPostProcessing()">
+          <label class="form-check-label" for="trackPostProcessSwitch">Enable Track Post-Processing</label>
+        </div>
+
+        <div id="track-pp-stats" class="small font-monospace text-info bg-secondary bg-opacity-10 border border-secondary rounded px-2 py-1 mb-2 d-none" style="font-size: 0.75rem;"></div>
+        <div id="track-pp-warning" class="small text-warning bg-warning bg-opacity-10 border border-warning rounded px-2 py-1 mb-2 d-none" style="font-size: 0.75rem;"></div>
+
+        <div id="track-pp-params" class="d-none border border-secondary rounded p-2 mt-2" style="background: rgba(255,255,255,0.03);">
+          <div class="d-flex justify-content-between align-items-center mb-2 pb-1 border-bottom border-secondary">
+            <span class="small text-secondary fw-bold text-uppercase" style="font-size: 0.7rem;">Splitting</span>
+            <button type="button" class="btn btn-outline-secondary btn-sm py-0 px-2" style="font-size: 0.7rem;" onclick="resetTrackPostProcessDefaults()">Reset Defaults</button>
+          </div>
+
+          <div class="mb-2">
+            <div class="d-flex justify-content-between align-items-center mb-1">
+              <label for="tp-maxVelocity-slider" class="form-label small mb-0">Max Velocity (px/f)</label>
+              <input type="number" id="tp-maxVelocity-input" class="form-control form-control-sm bg-dark text-light border-secondary font-monospace text-info text-end" style="width: 72px;" min="1" step="1" value="45" onchange="commitTrackParamFromInput('maxVelocity')">
+            </div>
+            <input type="range" class="form-range" id="tp-maxVelocity-slider" min="5" max="200" step="1" value="45" oninput="syncTrackParamInput('maxVelocity')" onchange="commitTrackParamFromSlider('maxVelocity')">
+          </div>
+
+          <div class="mb-2">
+            <div class="d-flex justify-content-between align-items-center mb-1">
+              <label for="tp-maxGapFrames-slider" class="form-label small mb-0">Max Internal Gap (f)</label>
+              <input type="number" id="tp-maxGapFrames-input" class="form-control form-control-sm bg-dark text-light border-secondary font-monospace text-info text-end" style="width: 72px;" min="1" step="1" value="30" onchange="commitTrackParamFromInput('maxGapFrames')">
+            </div>
+            <input type="range" class="form-range" id="tp-maxGapFrames-slider" min="1" max="150" step="1" value="30" oninput="syncTrackParamInput('maxGapFrames')" onchange="commitTrackParamFromSlider('maxGapFrames')">
+          </div>
+
+          <div class="mb-2">
+            <div class="d-flex justify-content-between align-items-center mb-1">
+              <label for="tp-maxAreaRatio-slider" class="form-label small mb-0">Max Area Ratio</label>
+              <input type="number" id="tp-maxAreaRatio-input" class="form-control form-control-sm bg-dark text-light border-secondary font-monospace text-info text-end" style="width: 72px;" min="1.1" step="0.1" value="2.5" onchange="commitTrackParamFromInput('maxAreaRatio')">
+            </div>
+            <input type="range" class="form-range" id="tp-maxAreaRatio-slider" min="1.2" max="10" step="0.1" value="2.5" oninput="syncTrackParamInput('maxAreaRatio')" onchange="commitTrackParamFromSlider('maxAreaRatio')">
+          </div>
+
+          <div class="mb-2">
+            <div class="d-flex justify-content-between align-items-center mb-1">
+              <label for="tp-borderMargin-slider" class="form-label small mb-0">Border Margin (px)</label>
+              <input type="number" id="tp-borderMargin-input" class="form-control form-control-sm bg-dark text-light border-secondary font-monospace text-info text-end" style="width: 72px;" min="0" step="5" value="30" onchange="commitTrackParamFromInput('borderMargin')">
+            </div>
+            <input type="range" class="form-range" id="tp-borderMargin-slider" min="0" max="150" step="5" value="30" oninput="syncTrackParamInput('borderMargin')" onchange="commitTrackParamFromSlider('borderMargin')">
+          </div>
+
+          <div class="mb-2">
+            <div class="d-flex justify-content-between align-items-center mb-1">
+              <label for="tp-borderExitMinOutwardSpeed-slider" class="form-label small mb-0">Border Exit Speed (px/f)</label>
+              <input type="number" id="tp-borderExitMinOutwardSpeed-input" class="form-control form-control-sm bg-dark text-light border-secondary font-monospace text-info text-end" style="width: 72px;" min="0" step="0.5" value="1" onchange="commitTrackParamFromInput('borderExitMinOutwardSpeed')">
+            </div>
+            <input type="range" class="form-range" id="tp-borderExitMinOutwardSpeed-slider" min="0" max="20" step="0.5" value="1" oninput="syncTrackParamInput('borderExitMinOutwardSpeed')" onchange="commitTrackParamFromSlider('borderExitMinOutwardSpeed')">
+          </div>
+
+          <div class="mb-3">
+            <div class="d-flex justify-content-between align-items-center mb-1">
+              <label for="tp-minTrackletLength-slider" class="form-label small mb-0">Min Track Length (f)</label>
+              <input type="number" id="tp-minTrackletLength-input" class="form-control form-control-sm bg-dark text-light border-secondary font-monospace text-info text-end" style="width: 72px;" min="1" step="1" value="3" onchange="commitTrackParamFromInput('minTrackletLength')">
+            </div>
+            <input type="range" class="form-range" id="tp-minTrackletLength-slider" min="1" max="30" step="1" value="3" oninput="syncTrackParamInput('minTrackletLength')" onchange="commitTrackParamFromSlider('minTrackletLength')">
+          </div>
+
+          <div class="mb-2 pb-1 border-bottom border-secondary">
+            <span class="small text-secondary fw-bold text-uppercase" style="font-size: 0.7rem;">Re-linking</span>
+          </div>
+
+          <div class="mb-2">
+            <div class="d-flex justify-content-between align-items-center mb-1">
+              <label for="tp-relinkMaxGap-slider" class="form-label small mb-0">Max Re-link Gap (f)</label>
+              <input type="number" id="tp-relinkMaxGap-input" class="form-control form-control-sm bg-dark text-light border-secondary font-monospace text-info text-end" style="width: 72px;" min="1" step="1" value="25" onchange="commitTrackParamFromInput('relinkMaxGap')">
+            </div>
+            <input type="range" class="form-range" id="tp-relinkMaxGap-slider" min="1" max="120" step="1" value="25" oninput="syncTrackParamInput('relinkMaxGap')" onchange="commitTrackParamFromSlider('relinkMaxGap')">
+          </div>
+
+          <div class="mb-2">
+            <div class="d-flex justify-content-between align-items-center mb-1">
+              <label for="tp-relinkWindowFrames-slider" class="form-label small mb-0">Velocity Window (f)</label>
+              <input type="number" id="tp-relinkWindowFrames-input" class="form-control form-control-sm bg-dark text-light border-secondary font-monospace text-info text-end" style="width: 72px;" min="2" step="1" value="5" onchange="commitTrackParamFromInput('relinkWindowFrames')">
+            </div>
+            <input type="range" class="form-range" id="tp-relinkWindowFrames-slider" min="2" max="20" step="1" value="5" oninput="syncTrackParamInput('relinkWindowFrames')" onchange="commitTrackParamFromSlider('relinkWindowFrames')">
+          </div>
+
+          <div class="mb-2">
+            <div class="d-flex justify-content-between align-items-center mb-1">
+              <label for="tp-relinkMaxCost-slider" class="form-label small mb-0">Max Re-link Cost</label>
+              <input type="number" id="tp-relinkMaxCost-input" class="form-control form-control-sm bg-dark text-light border-secondary font-monospace text-info text-end" style="width: 72px;" min="1" step="5" value="80" onchange="commitTrackParamFromInput('relinkMaxCost')">
+            </div>
+            <input type="range" class="form-range" id="tp-relinkMaxCost-slider" min="5" max="300" step="5" value="80" oninput="syncTrackParamInput('relinkMaxCost')" onchange="commitTrackParamFromSlider('relinkMaxCost')">
+          </div>
+
+          <div class="mb-2">
+            <div class="d-flex justify-content-between align-items-center mb-1">
+              <label for="tp-relinkAreaWeight-slider" class="form-label small mb-0">Area Weight</label>
+              <input type="number" id="tp-relinkAreaWeight-input" class="form-control form-control-sm bg-dark text-light border-secondary font-monospace text-info text-end" style="width: 72px;" min="0" step="1" value="25" onchange="commitTrackParamFromInput('relinkAreaWeight')">
+            </div>
+            <input type="range" class="form-range" id="tp-relinkAreaWeight-slider" min="0" max="100" step="1" value="25" oninput="syncTrackParamInput('relinkAreaWeight')" onchange="commitTrackParamFromSlider('relinkAreaWeight')">
+          </div>
+
+          <div class="form-check form-switch mb-2">
+            <input class="form-check-input" type="checkbox" role="switch" id="tp-relinkCategoryStrict" checked onchange="commitTrackParamFromSwitch('relinkCategoryStrict')">
+            <label class="form-check-label small" for="tp-relinkCategoryStrict">Match Category Strictly</label>
+          </div>
+
+          <div class="form-check form-switch mb-0">
+            <input class="form-check-input" type="checkbox" role="switch" id="tp-relinkAllowBorderReentry" onchange="commitTrackParamFromSwitch('relinkAllowBorderReentry')">
+            <label class="form-check-label small" for="tp-relinkAllowBorderReentry">Allow Border-Exit Re-entry</label>
+          </div>
+        </div>
+      </div>
+
       <!-- Navigation Section -->
       <div class="mb-4">
         <label class="form-label text-secondary fw-bold text-uppercase small">Playback & Navigation</label>

@@ -1,7 +1,23 @@
 import { DatasetManager, DEFAULT_PALETTE } from './dataset_manager.js';
 import { renderFrame, clearCanvas, hitTestAnnotations } from './canvas_renderer.js';
+import { DEFAULT_PARAMS as DEFAULT_TRACK_PARAMS } from './track_postprocess.js';
 
 const dataset = new DatasetManager();
+const MAX_TRACKLETS_PER_VIDEO = 1500;
+const TRACK_NUMERIC_KEYS = [
+  'maxVelocity',
+  'maxGapFrames',
+  'maxAreaRatio',
+  'borderMargin',
+  'borderExitMinOutwardSpeed',
+  'minTrackletLength',
+  'relinkMaxGap',
+  'relinkWindowFrames',
+  'relinkMaxCost',
+  'relinkAreaWeight'
+];
+const TRACK_BOOLEAN_KEYS = ['relinkCategoryStrict', 'relinkAllowBorderReentry'];
+
 let currentIndex = 0;
 let annotationsVisible = true;
 let labelsVisible = false; // Toggle for text labels
@@ -20,6 +36,10 @@ let showTails = false;
 
 // Track selection
 let selectedAnnotation = null;
+
+// Track Post-Processing UI State
+let trackPostProcessEnabled = false;
+let trackParams = { ...DEFAULT_TRACK_PARAMS };
 
 // Bootstrap offcanvas instance
 let detailsPanel = null;
@@ -125,6 +145,13 @@ async function loadCOCO(url, hierUrl = null, overrideLineOptions = {}) {
       colorByTrack = false;
     }
   }
+
+  // Reset and enable/disable Track Post-Processing section based on track availability
+  trackPostProcessEnabled = false;
+  trackParams = { ...DEFAULT_TRACK_PARAMS };
+  syncTrackPostProcessControls(trackParams);
+  updateTrackPostProcessSectionState(hasTracks);
+  renderTrackPostProcessStatus(null, null);
 
   updateImageScale();
   
@@ -368,6 +395,182 @@ window.togglePooledScores = function() {
     updateDetailsPanel(selectedAnnotation);
   }
 }
+
+// ---- Track Post-Processing Controls & Safety Guard ----
+
+function updateTrackPostProcessSectionState(hasTracks) {
+  const section = document.getElementById('track-pp-section');
+  const toggle = document.getElementById('trackPostProcessSwitch');
+  const paramsPanel = document.getElementById('track-pp-params');
+
+  if (section) section.classList.toggle('opacity-50', !hasTracks);
+  if (toggle) {
+    toggle.disabled = !hasTracks;
+    toggle.checked = hasTracks && trackPostProcessEnabled;
+  }
+  if (paramsPanel) {
+    paramsPanel.classList.toggle('d-none', !(hasTracks && trackPostProcessEnabled));
+  }
+}
+
+function syncTrackPostProcessControls(params) {
+  for (const key of TRACK_NUMERIC_KEYS) {
+    const val = params[key];
+    const slider = document.getElementById(`tp-${key}-slider`);
+    const input = document.getElementById(`tp-${key}-input`);
+    if (input) input.value = val;
+    if (slider) {
+      const sMin = parseFloat(slider.min);
+      const sMax = parseFloat(slider.max);
+      slider.value = Math.min(Math.max(val, sMin), sMax);
+    }
+  }
+  for (const key of TRACK_BOOLEAN_KEYS) {
+    const cb = document.getElementById(`tp-${key}`);
+    if (cb) cb.checked = Boolean(params[key]);
+  }
+}
+
+function renderTrackPostProcessStatus(stats, warningMsg) {
+  const statsEl = document.getElementById('track-pp-stats');
+  const warnEl = document.getElementById('track-pp-warning');
+
+  if (statsEl) {
+    if (stats) {
+      statsEl.textContent = `Tracks: ${stats.inputTracks} -> ${stats.finalTracks} | Splits: ${stats.splitsPerformed} | Links: ${stats.linksMade} | Dropped: ${stats.droppedTracklets}`;
+      statsEl.classList.remove('d-none');
+    } else {
+      statsEl.textContent = '';
+      statsEl.classList.add('d-none');
+    }
+  }
+
+  if (warnEl) {
+    if (warningMsg) {
+      warnEl.textContent = warningMsg;
+      warnEl.classList.remove('d-none');
+    } else {
+      warnEl.textContent = '';
+      warnEl.classList.add('d-none');
+    }
+  }
+}
+
+function runTrackPostProcessing(nextEnabled, candidateParams) {
+  if (!dataset.isLoaded()) return;
+
+  const res = dataset.applyTrackPostProcessing(nextEnabled, candidateParams, MAX_TRACKLETS_PER_VIDEO);
+
+  if (!res.ok) {
+    // Safety guard triggered: revert controls to last valid state and inform user
+    syncTrackPostProcessControls(trackParams);
+    const toggle = document.getElementById('trackPostProcessSwitch');
+    if (toggle) toggle.checked = trackPostProcessEnabled;
+    const paramsPanel = document.getElementById('track-pp-params');
+    if (paramsPanel) paramsPanel.classList.toggle('d-none', !trackPostProcessEnabled);
+
+    const msg = res.reason === 'limit_exceeded'
+      ? `Reverted: split produced ${res.maxN} tracklets in a video (safety limit: ${res.limit}).`
+      : 'Track post-processing could not be applied.';
+    renderTrackPostProcessStatus(dataset.lastTrackStats, msg);
+    return;
+  }
+
+  trackPostProcessEnabled = nextEnabled;
+  trackParams = { ...candidateParams };
+
+  const paramsPanel = document.getElementById('track-pp-params');
+  if (paramsPanel) paramsPanel.classList.toggle('d-none', !trackPostProcessEnabled);
+
+  renderTrackPostProcessStatus(res.stats, null);
+
+  // Re-sync selectedAnnotation against the updated active dataset (track_id may have changed or been dropped)
+  if (selectedAnnotation) {
+    const filtered = dataset.getFilteredAnnotations(currentIndex);
+    selectedAnnotation = filtered.find(a => a.id === selectedAnnotation.id) || null;
+    updateDetailsPanel(selectedAnnotation);
+  }
+
+  drawAnnotations(globalLineOptions);
+}
+
+window.toggleTrackPostProcessing = function() {
+  const toggle = document.getElementById('trackPostProcessSwitch');
+  const nextEnabled = toggle ? toggle.checked : false;
+  runTrackPostProcessing(nextEnabled, trackParams);
+};
+
+window.syncTrackParamInput = function(key) {
+  const slider = document.getElementById(`tp-${key}-slider`);
+  const input = document.getElementById(`tp-${key}-input`);
+  if (slider && input) {
+    input.value = slider.value;
+  }
+};
+
+window.commitTrackParamFromSlider = function(key) {
+  const slider = document.getElementById(`tp-${key}-slider`);
+  const input = document.getElementById(`tp-${key}-input`);
+  if (!slider) return;
+  const val = parseFloat(slider.value);
+  if (input) input.value = val;
+  if (!trackPostProcessEnabled) {
+    trackParams[key] = val;
+    return;
+  }
+  runTrackPostProcessing(true, { ...trackParams, [key]: val });
+};
+
+window.commitTrackParamFromInput = function(key) {
+  const slider = document.getElementById(`tp-${key}-slider`);
+  const input = document.getElementById(`tp-${key}-input`);
+  if (!input) return;
+
+  const minVal = input.min !== '' ? parseFloat(input.min) : -Infinity;
+  let val = parseFloat(input.value);
+  if (isNaN(val)) {
+    syncTrackPostProcessControls(trackParams);
+    return;
+  }
+  if (val < minVal) {
+    val = minVal;
+    input.value = val;
+  }
+
+  if (slider) {
+    const sMin = parseFloat(slider.min);
+    const sMax = parseFloat(slider.max);
+    slider.value = Math.min(Math.max(val, sMin), sMax);
+  }
+
+  if (!trackPostProcessEnabled) {
+    trackParams[key] = val;
+    return;
+  }
+  runTrackPostProcessing(true, { ...trackParams, [key]: val });
+};
+
+window.commitTrackParamFromSwitch = function(key) {
+  const cb = document.getElementById(`tp-${key}`);
+  if (!cb) return;
+  const val = Boolean(cb.checked);
+  if (!trackPostProcessEnabled) {
+    trackParams[key] = val;
+    return;
+  }
+  runTrackPostProcessing(true, { ...trackParams, [key]: val });
+};
+
+window.resetTrackPostProcessDefaults = function() {
+  const defaults = { ...DEFAULT_TRACK_PARAMS };
+  syncTrackPostProcessControls(defaults);
+  if (trackPostProcessEnabled) {
+    runTrackPostProcessing(true, defaults);
+  } else {
+    trackParams = defaults;
+    renderTrackPostProcessStatus(null, null);
+  }
+};
 
 // ---- Canvas Interaction Logic ----
 
