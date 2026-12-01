@@ -5,16 +5,30 @@ import { DEFAULT_PARAMS as DEFAULT_TRACK_PARAMS } from './track_postprocess.js';
 const dataset = new DatasetManager();
 const MAX_TRACKLETS_PER_VIDEO = 1500;
 const TRACK_NUMERIC_KEYS = [
-  'maxVelocity',
-  'maxGapFrames',
-  'maxAreaRatio',
+  // Shared (Borders & Cleanup)
   'borderMargin',
   'borderExitMinOutwardSpeed',
+  'borderVelocityWindow',
   'minTrackletLength',
+  // Stage 1: Splitting
+  'maxRelVelocity',
+  'minVelocityFloorPx',
+  'maxAreaRatio',
+  'maxGapFrames',
+  // Stage 2: Re-linking
+  'relinkMaxRelVelocity',
+  'relinkMinVelocityFloorPx',
+  'relinkMaxAreaRatio',
   'relinkMaxGap',
-  'relinkWindowFrames',
   'relinkMaxCost',
+  'relinkTimeWeight',
   'relinkAreaWeight'
+];
+const TRACK_BOOLEAN_KEYS = [
+  'splitEnabled',
+  'relinkEnabled',
+  'relinkCategoryStrict',
+  'relinkAllowBorderReentry'
 ];
 const TRACK_BOOLEAN_KEYS = ['relinkCategoryStrict', 'relinkAllowBorderReentry'];
 
@@ -26,37 +40,38 @@ let hierarchyExpandMode = 'best'; // 'collapsed', 'expanded', 'best'
 let globalLineOptions = {};
 
 // Video & View State
-let videoFPS = 30;
-let fpsDetected = false;
-let colorByTrack = false;
-let showSegmentation = false;
-let showBbox = false;
-let showKeypoints = false;
-let showTails = false;
+function updateTrackStageControlStates(params) {
+  const applyGroupState = (containerId, enabled) => {
+    const container = document.getElementById(containerId);
+    if (!container) return;
+    container.classList.toggle('opacity-50', !enabled);
+    container.querySelectorAll('input').forEach(el => {
+      el.disabled = !enabled;
+    });
+  };
 
-// Track selection
-let selectedAnnotation = null;
+  applyGroupState('track-pp-split-controls', Boolean(params.splitEnabled));
+  applyGroupState('track-pp-relink-controls', Boolean(params.relinkEnabled));
+}
 
-// Track Post-Processing UI State
-let trackPostProcessEnabled = false;
-let trackParams = { ...DEFAULT_TRACK_PARAMS };
-
-// Bootstrap offcanvas instance
-let detailsPanel = null;
-
-const lineOptions = {}; 
-
-function generateCategoryColors(categories, overrides = {}) {
-  const options = {};
-  categories.forEach((cat, idx) => {
-    const defaultColor = DEFAULT_PALETTE[idx % DEFAULT_PALETTE.length];
-    const override = overrides[cat.id] || {};
-    const endArrows = {};
-    if (cat.skeleton) {
-      cat.skeleton.forEach(([i, j]) => {
-        endArrows[j] = { lineEnd: 'arrow' };
-      });
+function syncTrackPostProcessControls(params) {
+  for (const key of TRACK_NUMERIC_KEYS) {
+    const val = params[key];
+    const slider = document.getElementById(`tp-${key}-slider`);
+    const input = document.getElementById(`tp-${key}-input`);
+    if (input) input.value = val;
+    if (slider) {
+      const sMin = parseFloat(slider.min);
+      const sMax = parseFloat(slider.max);
+      slider.value = Math.min(Math.max(val, sMin), sMax);
     }
+  }
+  for (const key of TRACK_BOOLEAN_KEYS) {
+    const cb = document.getElementById(`tp-${key}`);
+    if (cb) cb.checked = Boolean(params[key]);
+  }
+  updateTrackStageControlStates(params);
+}
     options[cat.id] = {
       ...override,
       color: override.color || defaultColor,
@@ -478,6 +493,7 @@ function runTrackPostProcessing(nextEnabled, candidateParams) {
 
   trackPostProcessEnabled = nextEnabled;
   trackParams = { ...candidateParams };
+  updateTrackStageControlStates(trackParams);
 
   const paramsPanel = document.getElementById('track-pp-params');
   if (paramsPanel) paramsPanel.classList.toggle('d-none', !trackPostProcessEnabled);
@@ -556,6 +572,7 @@ window.commitTrackParamFromSwitch = function(key) {
   const val = Boolean(cb.checked);
   if (!trackPostProcessEnabled) {
     trackParams[key] = val;
+    updateTrackStageControlStates(trackParams);
     return;
   }
   runTrackPostProcessing(true, { ...trackParams, [key]: val });

@@ -301,25 +301,27 @@ export class DatasetManager {
     const splitResult = splitTracklets(this.rawCocoData, params, index);
 
     // Safety guard: verify max tracklet count per video before O(N^3) relinking
-    const countsByVideo = new Map();
-    let maxN = 0;
-    for (let i = 0; i < splitResult.tracklets.length; i++) {
-      const vId = splitResult.tracklets[i].videoId;
-      const count = (countsByVideo.get(vId) || 0) + 1;
-      countsByVideo.set(vId, count);
-      if (count > maxN) maxN = count;
+    if (params.relinkEnabled) {
+      const countsByVideo = new Map();
+      let maxN = 0;
+      for (let i = 0; i < splitResult.tracklets.length; i++) {
+        const vId = splitResult.tracklets[i].videoId;
+        const count = (countsByVideo.get(vId) || 0) + 1;
+        countsByVideo.set(vId, count);
+        if (count > maxN) maxN = count;
+      }
+
+      if (maxN > maxTrackletsPerVideo) {
+        return {
+          ok: false,
+          reason: 'limit_exceeded',
+          maxN,
+          limit: maxTrackletsPerVideo
+        };
+      }
     }
 
-    if (maxN > maxTrackletsPerVideo) {
-      return {
-        ok: false,
-        reason: 'limit_exceeded',
-        maxN,
-        limit: maxTrackletsPerVideo
-      };
-    }
-
-    // Stage 2: Bidirectional Motion + Hungarian Re-linking
+    // Stage 2: Diffusive Proximity + Hungarian Re-linking
     const relinkResult = relinkTracklets(splitResult.tracklets, params);
 
     // Filter short orphan tracks
