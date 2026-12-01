@@ -30,7 +30,6 @@ const TRACK_BOOLEAN_KEYS = [
   'relinkCategoryStrict',
   'relinkAllowBorderReentry'
 ];
-const TRACK_BOOLEAN_KEYS = ['relinkCategoryStrict', 'relinkAllowBorderReentry'];
 
 let currentIndex = 0;
 let annotationsVisible = true;
@@ -38,40 +37,34 @@ let labelsVisible = false; // Toggle for text labels
 let imageScaled = true;
 let hierarchyExpandMode = 'best'; // 'collapsed', 'expanded', 'best'
 let globalLineOptions = {};
+const lineOptions = {};
 
 // Video & View State
-function updateTrackStageControlStates(params) {
-  const applyGroupState = (containerId, enabled) => {
-    const container = document.getElementById(containerId);
-    if (!container) return;
-    container.classList.toggle('opacity-50', !enabled);
-    container.querySelectorAll('input').forEach(el => {
-      el.disabled = !enabled;
-    });
-  };
+let videoFPS = 30;
+let fpsDetected = false;
+let colorByTrack = false;
+let showSegmentation = false;
+let showBbox = false;
+let showKeypoints = false;
+let showTails = false;
+let selectedAnnotation = null;
+let detailsPanel = null;
 
-  applyGroupState('track-pp-split-controls', Boolean(params.splitEnabled));
-  applyGroupState('track-pp-relink-controls', Boolean(params.relinkEnabled));
-}
+// Track Post-Processing State
+let trackPostProcessEnabled = false;
+let trackParams = { ...DEFAULT_TRACK_PARAMS };
 
-function syncTrackPostProcessControls(params) {
-  for (const key of TRACK_NUMERIC_KEYS) {
-    const val = params[key];
-    const slider = document.getElementById(`tp-${key}-slider`);
-    const input = document.getElementById(`tp-${key}-input`);
-    if (input) input.value = val;
-    if (slider) {
-      const sMin = parseFloat(slider.min);
-      const sMax = parseFloat(slider.max);
-      slider.value = Math.min(Math.max(val, sMin), sMax);
+function generateCategoryColors(categories, overrides = {}) {
+  const options = {};
+  categories.forEach((cat, idx) => {
+    const defaultColor = DEFAULT_PALETTE[idx % DEFAULT_PALETTE.length];
+    const override = overrides[cat.id] || {};
+    const endArrows = {};
+    if (cat.skeleton) {
+      cat.skeleton.forEach(([, j]) => {
+        endArrows[j] = { lineEnd: 'circle' };
+      });
     }
-  }
-  for (const key of TRACK_BOOLEAN_KEYS) {
-    const cb = document.getElementById(`tp-${key}`);
-    if (cb) cb.checked = Boolean(params[key]);
-  }
-  updateTrackStageControlStates(params);
-}
     options[cat.id] = {
       ...override,
       color: override.color || defaultColor,
@@ -428,6 +421,20 @@ function updateTrackPostProcessSectionState(hasTracks) {
   }
 }
 
+function updateTrackStageControlStates(params) {
+  const applyGroupState = (containerId, enabled) => {
+    const container = document.getElementById(containerId);
+    if (!container) return;
+    container.classList.toggle('opacity-50', !enabled);
+    container.querySelectorAll('input').forEach(el => {
+      el.disabled = !enabled;
+    });
+  };
+
+  applyGroupState('track-pp-split-controls', Boolean(params.splitEnabled));
+  applyGroupState('track-pp-relink-controls', Boolean(params.relinkEnabled));
+}
+
 function syncTrackPostProcessControls(params) {
   for (const key of TRACK_NUMERIC_KEYS) {
     const val = params[key];
@@ -444,6 +451,7 @@ function syncTrackPostProcessControls(params) {
     const cb = document.getElementById(`tp-${key}`);
     if (cb) cb.checked = Boolean(params[key]);
   }
+  updateTrackStageControlStates(params);
 }
 
 function renderTrackPostProcessStatus(stats, warningMsg) {
