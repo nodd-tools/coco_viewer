@@ -54,6 +54,8 @@ let showBbox = false;
 let showKeypoints = false;
 let showTails = false;
 let selectedAnnotation = null;
+let selectedTrackId = null;
+let lastVideoFrameIndex = -1;
 let detailsPanel = null;
 
 // Track Post-Processing State
@@ -167,6 +169,12 @@ async function loadCOCO(url, hierUrl = null, overrideLineOptions = {}) {
   updateTrackPostProcessSectionState(hasTracks);
   renderTrackPostProcessStatus(null, null);
 
+  // Clear any prior selection when loading a new dataset
+  selectedAnnotation = null;
+  selectedTrackId = null;
+  lastVideoFrameIndex = -1;
+  updateDetailsPanel(null, { openDrawer: false });
+
   updateImageScale();
   
   if (dataset.isVideoMode) {
@@ -260,10 +268,21 @@ function syncCanvasToVideo(timeInSeconds) {
   
   if (idx !== -1) {
     currentIndex = idx;
+    if (idx !== lastVideoFrameIndex) {
+      lastVideoFrameIndex = idx;
+      syncSelectionForCurrentFrame({ openDrawer: false });
+    }
     drawAnnotations(globalLineOptions);
   } else {
     // Clear canvas if no frame data exists here
     clearCanvas(document.getElementById('annotation-canvas'));
+    if (lastVideoFrameIndex !== -1) {
+      lastVideoFrameIndex = -1;
+      if (selectedAnnotation !== null || selectedTrackId !== null) {
+        selectedAnnotation = null;
+        updateDetailsPanel(null, { openDrawer: false });
+      }
+    }
   }
 }
 
@@ -397,12 +416,8 @@ window.commitRegionAreaInput = function() {
 };
 
 function applyFilterRedraw() {
-  // Deselect if the selected annotation was filtered out
-  const filtered = dataset.getFilteredAnnotations(currentIndex);
-  if (selectedAnnotation && !filtered.find(a => a.id === selectedAnnotation.id)) {
-    selectedAnnotation = null;
-    updateDetailsPanel(null);
-  }
+  // Re-sync selection against newly filtered annotations (preserves track lock across temporary filter gaps)
+  syncSelectionForCurrentFrame({ openDrawer: false });
   drawAnnotations(globalLineOptions);
 }
 
@@ -479,7 +494,7 @@ window.togglePooledScores = function() {
   dataset.setUsePooledScores(cb ? cb.checked : false);
   drawAnnotations(globalLineOptions);
   if (selectedAnnotation) {
-    updateDetailsPanel(selectedAnnotation);
+    updateDetailsPanel(selectedAnnotation, { openDrawer: false });
   }
 }
 
@@ -587,11 +602,22 @@ function runTrackPostProcessing(nextEnabled, candidateParams) {
 
   renderTrackPostProcessStatus(res.stats, null);
 
-  // Re-sync selectedAnnotation against the updated active dataset (track_id may have changed or been dropped)
+  // Re-sync selection against the updated active dataset (track_id may have been renumbered or dropped)
   if (selectedAnnotation) {
     const filtered = dataset.getFilteredAnnotations(currentIndex);
-    selectedAnnotation = filtered.find(a => a.id === selectedAnnotation.id) || null;
-    updateDetailsPanel(selectedAnnotation);
+    const match = filtered.find(a => a.id === selectedAnnotation.id) || null;
+    selectedAnnotation = match;
+    selectedTrackId = (match && match.track_id !== undefined && match.track_id !== null)
+      ? String(match.track_id)
+      : null;
+    updateDetailsPanel(selectedAnnotation, { openDrawer: false });
+  } else if (selectedTrackId !== null) {
+    if (!dataset.annotationsByTrack.has(selectedTrackId)) {
+      selectedTrackId = null;
+      updateDetailsPanel(null, { openDrawer: false });
+    } else {
+      syncSelectionForCurrentFrame({ openDrawer: false });
+    }
   }
 
   drawAnnotations(globalLineOptions);
@@ -656,49 +682,30 @@ window.commitTrackParamFromInput = function(key) {
   runTrackPostProcessing(true, { ...trackParams, [key]: val });
 };
 
-window.commitTrackParamFromSwitch = function(key) {
-  const cb = document.getElementById(`tp-${key}`);
-  if (!cb) return;
-  const val = Boolean(cb.checked);
-  if (!trackPostProcessEnabled) {
-    trackParams[key] = val;
-    updateTrackStageControlStates(trackParams);
-    return;
+function syncSelectionForCurrentFrame({ openDrawer = false } = {}) {
+  if (!dataset.isLoaded()) return;
+
+  const filtered = dataset.getFilteredAnnotations(currentIndex);
+  if (selectedTrackId !== null) {
+    selectedAnnotation = filtered.find(
+      a => a.track_id !== undefined && a.track_id !== null && String(a.track_id) === selectedTrackId
+    ) || null;
+    updateDetailsPanel(selectedAnnotation, { openDrawer });
+  } else if (selectedAnnotation !== null) {
+    const match = filtered.find(a => a.id === selectedAnnotation.id) || null;
+    if (!match) {
+      selectedAnnotation = null;
+      updateDetailsPanel(null, { openDrawer: false });
+    }
   }
-  runTrackPostProcessing(true, { ...trackParams, [key]: val });
+}
+
+window.clearSelection = function() {
+  selectedAnnotation = null;
+  selectedTrackId = null;
+  drawAnnotations(globalLineOptions);
+  updateDetailsPanel(null, { openDrawer: false });
 };
-
-window.resetTrackPostProcessDefaults = function() {
-  const defaults = { ...DEFAULT_TRACK_PARAMS };
-  syncTrackPostProcessControls(defaults);
-  if (trackPostProcessEnabled) {
-    runTrackPostProcessing(true, defaults);
-  } else {
-    trackParams = defaults;
-    renderTrackPostProcessStatus(null, null);
-  }
-};
-
-// ---- Canvas Interaction Logic ----
-
-window.addEventListener('load', () => {
-  const canvas = document.getElementById('annotation-canvas');
-  if (canvas) {
-    canvas.addEventListener('mousedown', handleCanvasClick);
-  }
-
-  const storedJson = localStorage.getItem('coco_json_url');
-  if (storedJson) {
-    const el = document.getElementById('json-url');
-    if (el) el.value = storedJson;
-  }
-  
-  const storedHier = localStorage.getItem('coco_hierarchy_url');
-  if (storedHier) {
-    const el = document.getElementById('hierarchy-url');
-    if (el) el.value = storedHier;
-  }
-});
 
 function handleCanvasClick(e) {
   if (!dataset.isLoaded()) return;
@@ -718,6 +725,7 @@ function handleCanvasClick(e) {
 
   if (candidates.length === 0) {
     selectedAnnotation = null;
+    selectedTrackId = null;
     console.log("No candidates. Deselecting.");
   } else {
     const currentSelIdx = selectedAnnotation ? candidates.findIndex(c => c.id === selectedAnnotation.id) : -1;
@@ -731,13 +739,17 @@ function handleCanvasClick(e) {
       selectedAnnotation = candidates[0];
       console.log(`Selecting top-most: (ID: ${selectedAnnotation.id})`);
     }
+
+    selectedTrackId = (selectedAnnotation.track_id !== undefined && selectedAnnotation.track_id !== null)
+      ? String(selectedAnnotation.track_id)
+      : null;
   }
 
   drawAnnotations(globalLineOptions);
-  updateDetailsPanel(selectedAnnotation);
+  updateDetailsPanel(selectedAnnotation, { openDrawer: Boolean(selectedAnnotation) });
 }
 
-function updateDetailsPanel(ann) {
+function updateDetailsPanel(ann, { openDrawer = false } = {}) {
   if (!detailsPanel) {
     const el = document.getElementById('sidebarDetails');
     if (window.bootstrap) {
@@ -748,15 +760,29 @@ function updateDetailsPanel(ann) {
   const contentDiv = document.getElementById('details-content');
   
   if (!ann) {
-    contentDiv.innerHTML = `
-      <div class="text-center text-secondary mt-5">
-        <i class="bi bi-hand-index fs-1"></i>
-        <p class="mt-2">Select an annotation on the image to view detailed probability scores.</p>
-      </div>`;
+    if (selectedTrackId !== null) {
+      contentDiv.innerHTML = `
+        <div class="mb-3 p-3 bg-secondary bg-opacity-10 rounded border border-secondary">
+          <div class="d-flex justify-content-between align-items-center mb-1">
+            <h6 class="text-info text-uppercase small fw-bold mb-0">Following Track</h6>
+            <button type="button" class="btn btn-outline-secondary btn-sm py-0 px-2" onclick="clearSelection()" title="Stop following this track (Esc)">
+              <i class="bi bi-x-lg"></i> Stop
+            </button>
+          </div>
+          <div class="fs-5 text-light">Track #${selectedTrackId}</div>
+          <div class="small text-secondary mt-1 fst-italic">Not visible on this frame (gap, ended, or filtered out).</div>
+        </div>`;
+    } else {
+      contentDiv.innerHTML = `
+        <div class="text-center text-secondary mt-5">
+          <i class="bi bi-hand-index fs-1"></i>
+          <p class="mt-2">Select an annotation on the image to view detailed probability scores.</p>
+        </div>`;
+    }
     return;
   }
 
-  if (detailsPanel) detailsPanel.show();
+  if (openDrawer && detailsPanel) detailsPanel.show();
 
   const originalCategory = dataset.getCategory(ann.category_id);
   const effectiveProb = dataset.getEffectiveProb(ann);
@@ -996,7 +1022,7 @@ window.updateHierarchyExpandMode = function() {
   if (el) {
     hierarchyExpandMode = el.value;
     if (selectedAnnotation) {
-      updateDetailsPanel(selectedAnnotation);
+      updateDetailsPanel(selectedAnnotation, { openDrawer: false });
     }
   }
 }
@@ -1024,9 +1050,7 @@ function showImage(index) {
   if (index >= imgCount) index = imgCount - 1;
 
   currentIndex = index;
-  
-  selectedAnnotation = null;
-  updateDetailsPanel(null);
+  syncSelectionForCurrentFrame({ openDrawer: false });
 
   const imgData = dataset.getImageAt(index);
   const imageElement = document.getElementById('coco-image');
@@ -1133,6 +1157,7 @@ window.addEventListener('keydown', (e) => {
     case 'w': setStep(10); window.navigate(1, 'sec'); break;
     case 'q': setStep(100); window.navigate(-1, '10sec'); break;
     case 'e': setStep(100); window.navigate(1, '10sec'); break;
+    case 'escape': window.clearSelection(); break;
     case ' ': 
       e.preventDefault(); // stop page scroll
       if (dataset.isVideoMode) window.togglePlayPause();
