@@ -650,36 +650,26 @@ window.commitTrackParamFromSlider = function(key) {
   runTrackPostProcessing(true, { ...trackParams, [key]: val });
 };
 
-window.commitTrackParamFromInput = function(key) {
-  const slider = document.getElementById(`tp-${key}-slider`);
-  const input = document.getElementById(`tp-${key}-input`);
-  if (!input) return;
-
-  const minVal = input.min !== '' ? parseFloat(input.min) : -Infinity;
-  const maxVal = input.max !== '' ? parseFloat(input.max) : Infinity;
-  let val = parseFloat(input.value);
-  if (isNaN(val)) {
-    syncTrackPostProcessControls(trackParams);
-    return;
-  }
-  if (TRACK_INTEGER_KEYS.has(key)) {
-    val = Math.round(val);
-  }
-  if (val < minVal) val = minVal;
-  if (val > maxVal) val = maxVal;
-  input.value = val;
-
-  if (slider) {
-    const sMin = parseFloat(slider.min);
-    const sMax = parseFloat(slider.max);
-    slider.value = Math.min(Math.max(val, sMin), sMax);
-  }
-
+window.commitTrackParamFromSwitch = function(key) {
+  const cb = document.getElementById(`tp-${key}`);
+  if (!cb) return;
+  const val = Boolean(cb.checked);
   if (!trackPostProcessEnabled) {
     trackParams[key] = val;
+    updateTrackStageControlStates(trackParams);
     return;
   }
   runTrackPostProcessing(true, { ...trackParams, [key]: val });
+};
+
+window.resetTrackPostProcessDefaults = function() {
+  const defaults = { ...DEFAULT_TRACK_PARAMS };
+  syncTrackPostProcessControls(defaults);
+  if (!trackPostProcessEnabled) {
+    trackParams = defaults;
+    return;
+  }
+  runTrackPostProcessing(true, defaults);
 };
 
 function syncSelectionForCurrentFrame({ openDrawer = false } = {}) {
@@ -1164,3 +1154,23 @@ window.addEventListener('keydown', (e) => {
       break;
   }
 });
+
+function initViewer() {
+  const canvas = document.getElementById('annotation-canvas');
+  if (canvas) {
+    canvas.addEventListener('click', handleCanvasClick);
+  }
+
+  const savedUrl = localStorage.getItem('coco_json_url');
+  const savedHierUrl = localStorage.getItem('coco_hierarchy_url');
+  const urlInput = document.getElementById('json-url');
+  const hierInput = document.getElementById('hierarchy-url');
+  if (savedUrl && urlInput) urlInput.value = savedUrl;
+  if (savedHierUrl !== null && hierInput) hierInput.value = savedHierUrl;
+}
+
+if (document.readyState === 'loading') {
+  window.addEventListener('DOMContentLoaded', initViewer);
+} else {
+  initViewer();
+}
